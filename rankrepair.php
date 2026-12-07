@@ -56,9 +56,13 @@ final class RankRepair {
         require_once RR_PLUGIN_DIR . 'includes/class-rr-malware-scan.php';
         require_once RR_PLUGIN_DIR . 'includes/class-rr-agent.php';
         require_once RR_PLUGIN_DIR . 'includes/class-rr-php-workers.php';
+        require_once RR_PLUGIN_DIR . 'includes/class-rr-disk-cleanup.php';
 
         // PHP-workers meten voor Level 4 (registreert een shutdown-functie + cron).
         RR_Php_Workers::boot();
+
+        // Schijfruimte meten + oude backups opruimen (opruimen staat standaard uit).
+        RR_Disk_Cleanup::boot();
 
         // Eigen (gratis) malware-scan: cron-hook + zelfhelende planning.
         add_action( RR_Malware_Scan::CRON_HOOK, [ 'RR_Malware_Scan', 'run_and_store' ] );
@@ -221,6 +225,8 @@ final class RankRepair {
         RR_Malware_Scan::unschedule();
         require_once RR_PLUGIN_DIR . 'includes/class-rr-php-workers.php';
         RR_Php_Workers::unschedule();
+        require_once RR_PLUGIN_DIR . 'includes/class-rr-disk-cleanup.php';
+        RR_Disk_Cleanup::unschedule();
         flush_rewrite_rules();
     }
 

@@ -1,0 +1,150 @@
+<?php
+/**
+ * Tests voor RR_Disk_Cleanup: regels, indeling en echt opruimen in een tijdelijke map.
+ * Run: php tests/disk-cleanup/test-rr-disk-cleanup.php
+ */
+$tmp = sys_get_temp_dir() . '/rr-disk-test-' . getmypid();
+@mkdir($tmp, 0777, true);
+define('ABSPATH', $tmp . '/');
+define('MINUTE_IN_SECONDS', 60);
+
+// Minimale WordPress-stubs.
+$GLOBALS['__opts'] = [];
+function get_option($k, $d = false) { return array_key_exists($k, $GLOBALS['__opts']) ? $GLOBALS['__opts'][$k] : $d; }
+function update_option($k, $v, $a = null) { $GLOBALS['__opts'][$k] = $v; return true; }
+function delete_option($k) { unset($GLOBALS['__opts'][$k]); return true; }
+function get_transient($k) { return false; }
+function set_transient($k, $v, $t) { return true; }
+function delete_transient($k) { return true; }
+
+require __DIR__ . '/../../includes/class-rr-disk-cleanup.php';
+
+$fail = 0;
+function ok($cond, $msg) {
+    global $fail;
+    if (!$cond) { fwrite(STDERR, "FAIL: $msg\n"); $fail++; return; }
+    echo "ok: $msg\n";
+}
+
+// ---------------------------------------------------------------------------
+// match_rule: wat wel en niet
+// ---------------------------------------------------------------------------
+$yes = [
+    'wp-content/updraft/backup_2025-11-21-1355_Sab_169b-db.gz' => 'updraftplus',
+    'wp-content/updraft/backup_2025-11-21-1355_Sab_169b-uploads.zip' => 'updraftplus',
+    'wp-content/ai1wm-backups/site-20250101.wpress' => 'all-in-one',
+    'wp-content/backups-dup-lite/x_archive.zip' => 'duplicator',
+    'wp-content/wpvivid_backup/a.zip' => 'wpvivid',
+    'wp-content/uploads/backwpup-abc123-backups/b.tar.gz' => 'backwpup',
+    'wp-content/dump-2025-10-09-1760012102.sql.gz' => 'sql-dump',
+    'database.sql' => 'sql-dump',
+    'claude-backups/volledig/wp-config.php' => 'claude-backups',
+];
+foreach ($yes as $p => $r) ok(RR_Disk_Cleanup::match_rule($p) === $r, "regel $r: $p");
+
+$no = [
+    'wp-content/updraft/index.html',
+    'wp-content/updraft/.htaccess',
+    'wp-content/ai1wm-backups/index.php',
+    'wp-content/ai1wm-backups/web.config',
+    'wp-content/uploads/2024/05/foto.jpg',
+    'wp-content/uploads/export.sql',              // dieper dan wp-content: niet
+    'wp-content/plugins/x/install.sql',
+    'wp-content/.dumps/2025-06-06--15-40-57.sql.gz', // onbekende herkomst: niet
+    'wp-config.php',
+    'wp-content/updraft/../wp-config.php',
+    'wp-content/mysql.sql.bak',
+    'backups/pre-sendcloud/db.sql',               // generieke map: niet
+    'wp-content/kinsta-backup.zip',
+];
+foreach ($no as $p) ok(RR_Disk_Cleanup::match_rule($p) === null, "niet aankomen: $p");
+
+// ---------------------------------------------------------------------------
+// classify + summarize
+// ---------------------------------------------------------------------------
+$now = 1796000000;
+$day = 86400;
+$c = RR_Disk_Cleanup::classify([
+    ['path' => 'wp-content/updraft/backup_a-db.gz', 'bytes' => 100, 'mtime' => $now - 20 * $day],
+    ['path' => 'wp-content/updraft/backup_b-db.gz', 'bytes' => 300, 'mtime' => $now - 3 * $day],
+    ['path' => 'wp-content/updraft/backup_c-db.gz', 'bytes' => 50,  'mtime' => $now - 14 * $day],     // precies 14 dagen: blijft
+    ['path' => 'wp-content/updraft/backup_d-db.gz', 'bytes' => 999, 'mtime' => $now - 99 * $day, 'link' => true],
+    ['path' => 'wp-content/uploads/foto.jpg',       'bytes' => 5000,'mtime' => $now - 99 * $day],
+], $now);
+ok(count($c) === 3, 'classify: 3 backups (symlink en foto niet)');
+ok($c[0]['bytes'] === 300 && $c[0]['due'] === false, 'grootste eerst; 3 dagen oud = blijft');
+ok($c[1]['bytes'] === 100 && $c[1]['due'] === true && $c[1]['age_days'] === 20, '20 dagen oud = mag weg');
+ok($c[2]['due'] === false, 'precies 14 dagen = blijft');
+$s = RR_Disk_Cleanup::summarize($c, 2);
+ok($s['count'] === 3 && $s['bytes'] === 450, 'summarize: totaal');
+ok($s['due_count'] === 1 && $s['due_bytes'] === 100, 'summarize: weg te halen');
+ok(count($s['items']) === 2, 'summarize: lijst ingekort');
+
+// ---------------------------------------------------------------------------
+// is_backup_table
+// ---------------------------------------------------------------------------
+ok(RR_Disk_Cleanup::is_backup_table('wp_postmeta_backup_mtw_orders'), 'tabel: postmeta_backup');
+ok(RR_Disk_Cleanup::is_backup_table('wp_options_old'), 'tabel: _old');
+ok(RR_Disk_Cleanup::is_backup_table('wp_posts_copy'), 'tabel: _copy');
+ok(!RR_Disk_Cleanup::is_backup_table('wp_postmeta'), 'tabel: postmeta niet');
+ok(!RR_Disk_Cleanup::is_backup_table('wp_wc_orders'), 'tabel: wc_orders niet');
+ok(!RR_Disk_Cleanup::is_backup_table('wp_oldposts'), 'tabel: oldposts niet');
+
+// ---------------------------------------------------------------------------
+// Echt opruimen in een tijdelijke map
+// ---------------------------------------------------------------------------
+function mk($rel, $age_days, $bytes = 10) {
+    $f = ABSPATH . $rel;
+    @mkdir(dirname($f), 0777, true);
+    file_put_contents($f, str_repeat('x', $bytes));
+    touch($f, time() - $age_days * 86400);
+    return $f;
+}
+$old_up   = mk('wp-content/updraft/backup_old-db.gz', 30, 1000);
+$new_up   = mk('wp-content/updraft/backup_new-db.gz', 2, 1000);
+$up_index = mk('wp-content/updraft/index.html', 300);
+$photo    = mk('wp-content/uploads/2020/01/foto.jpg', 900);
+$dumps    = mk('wp-content/.dumps/x.sql.gz', 900);
+$loose    = mk('wp-content/dump-2025.sql.gz', 60, 500);
+$claude   = mk('claude-backups/volledig/sub/a.sql', 40);
+$bwp      = mk('wp-content/uploads/backwpup-abc-backups/b.zip', 40);
+$config   = mk('wp-config.php', 900);
+// Symlink naar een bestand buiten de map: nooit volgen.
+$outside = sys_get_temp_dir() . '/rr-disk-outside-' . getmypid() . '.sql';
+file_put_contents($outside, 'geheim');
+@symlink($outside, ABSPATH . 'link.sql');
+
+// Uit = proefrun: niets weg.
+$GLOBALS['__opts']['rr_disk_cleanup_enabled'] = '0';
+$r = RR_Disk_Cleanup::cleanup();
+ok($r['count'] === 0 && file_exists($old_up), 'uit: niets verwijderd');
+$files = RR_Disk_Cleanup::scan_files();
+$cls = RR_Disk_Cleanup::classify($files, time());
+$due = array_column(array_filter($cls, fn($b) => $b['due']), 'path');
+sort($due);
+ok($due === ['claude-backups/volledig/sub/a.sql', 'wp-content/dump-2025.sql.gz', 'wp-content/updraft/backup_old-db.gz', 'wp-content/uploads/backwpup-abc-backups/b.zip'], 'proefrun toont precies de 4 oude backups');
+
+// Aan: alleen de oude backups weg.
+$GLOBALS['__opts']['rr_disk_cleanup_enabled'] = '1';
+$r = RR_Disk_Cleanup::cleanup();
+ok($r['count'] === 4, 'aan: 4 verwijderd');
+ok(!file_exists($old_up) && !file_exists($loose) && !file_exists($claude) && !file_exists($bwp), 'oude backups weg');
+ok(file_exists($new_up), 'nieuwe backup blijft');
+ok(file_exists($up_index) && file_exists($photo) && file_exists($dumps) && file_exists($config), 'gewone bestanden blijven');
+ok(file_exists($outside), 'bestand achter symlink blijft');
+ok(!is_dir(ABSPATH . 'claude-backups'), 'lege claude-backups-map opgeruimd');
+ok(($GLOBALS['__opts']['rr_disk_last_cleanup']['count'] ?? 0) === 4, 'laatste ronde bewaard');
+
+// Uitgezet via wp-config wint niet hier (constante pas aan het eind testen kan niet terug); wel: heartbeat zonder meting = null.
+ok(RR_Disk_Cleanup::heartbeat_block() === null, 'heartbeat zonder meting: null');
+
+// measure_files telt de map
+$m = RR_Disk_Cleanup::measure_files();
+ok($m['bytes'] > 0 && $m['partial'] === false, 'measure_files telt bestanden');
+
+// Opruimen
+exec('rm -rf ' . escapeshellarg($tmp));
+@unlink($outside);
+
+if ($fail) { fwrite(STDERR, "$fail FAILED\n"); exit(1); }
+echo "ALL PASS\n";

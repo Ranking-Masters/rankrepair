@@ -352,6 +352,8 @@ class RR_Agent {
             'plugins'     => $plugin_list,
             'themes'      => $theme_list,
             'security'    => $security,
+            // Schijfruimte (laatste nachtmeting); null als er nog niet gemeten is.
+            'disk'        => class_exists( 'RR_Disk_Cleanup' ) ? RR_Disk_Cleanup::heartbeat_block() : null,
         ];
     }
 
@@ -794,6 +796,11 @@ class RR_Agent {
         // ── PHP-workers ──────────────────────────────────────────────────────
         if ( class_exists( 'RR_Php_Workers' ) ) {
             RR_Php_Workers::render_admin_section();
+        }
+
+        // ── Schijfruimte en backups ──────────────────────────────────────────
+        if ( class_exists( 'RR_Disk_Cleanup' ) ) {
+            RR_Disk_Cleanup::render_admin_section();
         }
 
         if ( ! empty( $last_resp ) ) {

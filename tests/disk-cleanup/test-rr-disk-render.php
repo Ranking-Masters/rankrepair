@@ -1,0 +1,57 @@
+<?php
+/**
+ * Rendert het beheerblok "Schijfruimte en backups" met stubs (fatals vangen vóór release).
+ * Run: php tests/disk-cleanup/test-rr-disk-render.php
+ */
+define('ABSPATH', sys_get_temp_dir() . '/');
+define('MINUTE_IN_SECONDS', 60);
+$GLOBALS['__opts'] = [];
+function get_option($k, $d = false) { return array_key_exists($k, $GLOBALS['__opts']) ? $GLOBALS['__opts'][$k] : $d; }
+function update_option($k, $v, $a = null) { $GLOBALS['__opts'][$k] = $v; return true; }
+function __($s, $d = null) { return $s; }
+function esc_html($s) { return htmlspecialchars((string) $s, ENT_QUOTES); }
+function esc_html__($s, $d = null) { return esc_html($s); }
+function esc_attr($s) { return esc_html($s); }
+function esc_url($s) { return (string) $s; }
+function admin_url($p = '') { return 'https://x.test/wp-admin/' . $p; }
+function wp_nonce_field($a) { echo '<input type="hidden" name="_wpnonce" value="n">'; }
+function human_time_diff($t) { return '1 uur'; }
+function size_format($b, $d = 0) { return round($b / 1048576, $d) . ' MB'; }
+
+require __DIR__ . '/../../includes/class-rr-disk-cleanup.php';
+
+$fail = 0;
+function ok($cond, $msg) { global $fail; if (!$cond) { fwrite(STDERR, "FAIL: $msg\n"); $fail++; return; } echo "ok: $msg\n"; }
+
+// 1. Nog nooit gemeten
+ob_start(); RR_Disk_Cleanup::render_admin_section(); $h = ob_get_clean();
+ok(strpos($h, 'nog niet') !== false, 'zonder meting: "nog niet"');
+ok(strpos($h, 'Opruimen aanzetten') !== false, 'standaard uit: knop "aanzetten"');
+ok(strpos($h, 'proefrun') !== false, 'standaard uit: proefrun-tekst');
+
+// 2. Met meting, opruimen aan
+$GLOBALS['__opts']['rr_disk_cleanup_enabled'] = '1';
+$GLOBALS['__opts']['rr_disk_status'] = [
+    'measured_at' => gmdate('c'), 'files_bytes' => 2e9, 'files_partial' => true, 'db_bytes' => 5e8, 'total_bytes' => 2.5e9,
+    'backups' => ['count' => 2, 'bytes' => 3e8, 'due_count' => 1, 'due_bytes' => 2e8, 'items' => [
+        ['path' => 'wp-content/updraft/backup_<x>-db.gz', 'rule' => 'updraftplus', 'bytes' => 2e8, 'age_days' => 30, 'due' => true],
+        ['path' => 'wp-content/updraft/backup_y-db.gz', 'rule' => 'updraftplus', 'bytes' => 1e8, 'age_days' => 2, 'due' => false],
+    ]],
+    'backup_tables' => [['name' => 'wp_postmeta_backup', 'bytes' => 4e8]],
+];
+$GLOBALS['__opts']['rr_disk_last_cleanup'] = ['at' => gmdate('c'), 'count' => 3, 'bytes' => 1e9];
+ob_start(); RR_Disk_Cleanup::render_admin_section(); $h = ob_get_clean();
+ok(strpos($h, 'Opruimen uitzetten') !== false, 'aan: knop "uitzetten"');
+ok(strpos($h, 'gaat weg') !== false && strpos($h, 'blijft (te nieuw)') !== false, 'aan: status per bestand');
+ok(strpos($h, 'minstens') !== false, 'afgebroken telling gemeld');
+ok(strpos($h, 'wp_postmeta_backup') !== false, 'backuptabel getoond');
+ok(strpos($h, '<x>') === false && strpos($h, '&lt;x&gt;') !== false, 'paden ge-escaped');
+ok(strpos($h, 'Laatst opgeruimd') !== false, 'laatste ronde getoond');
+
+// 3. Heartbeat-blok volgt de schakelaar live
+$GLOBALS['__opts']['rr_disk_cleanup_enabled'] = '0';
+$hb = RR_Disk_Cleanup::heartbeat_block();
+ok(is_array($hb) && $hb['cleanup']['enabled'] === false, 'heartbeat: schakelaar uit doorgegeven');
+
+if ($fail) { fwrite(STDERR, "$fail FAILED\n"); exit(1); }
+echo "ALL PASS\n";

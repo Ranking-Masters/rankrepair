@@ -1,0 +1,504 @@
+<?php
+/**
+ * RankRepair — schijfruimte meten en oude backups opruimen.
+ *
+ * Werking:
+ *  1. Eén keer per dag (WP-cron) meten we hoeveel ruimte de site gebruikt:
+ *     de WordPress-map (ABSPATH) + de database. Dat komt in de heartbeat naar
+ *     Level 4, dat bij 50% van het pakket een mail stuurt.
+ *  2. We zoeken backupbestanden op een VASTE LIJST bekende plekken binnen de
+ *     WordPress-map (UpdraftPlus, All-in-One WP Migration, Duplicator, WPvivid,
+ *     BackWPup, losse sql-dumps, claude-backups). Alles daarbuiten raken we niet aan.
+ *  3. Opruimen staat standaard UIT. Dan tonen we alleen wat er weg zou gaan
+ *     (proefrun). Staat het aan, dan verwijderen we wat ouder is dan 14 dagen.
+ *
+ * Wat we nooit doen:
+ *  - backups van de host aanraken (Kinsta, Hostinger e.d.): die staan op een plek
+ *    die niet op deze lijst staat (meestal niet eens op de schijf van de site);
+ *  - symlinks volgen of iets buiten de WordPress-map verwijderen;
+ *  - databasetabellen verwijderen (backuptabellen melden we alleen).
+ *
+ * Grens: op Kinsta mag PHP via de website alleen in public/ kijken (open_basedir).
+ * Mappen naast public/ (bv. claude-backups/, .vscode-server/) ziet deze module dus
+ * niet en telt ze ook niet mee in de meting.
+ *
+ * Uitzetten (alles, ook meten): define('RR_DISK_DISABLE', true) in wp-config.php.
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+    exit;
+}
+
+class RR_Disk_Cleanup {
+
+    const OPT_CLEANUP_ENABLED = 'rr_disk_cleanup_enabled'; // '0' (standaard) of '1'
+    const OPT_STATUS          = 'rr_disk_status';          // laatste meting
+    const OPT_LAST_CLEANUP    = 'rr_disk_last_cleanup';    // laatste opruimronde
+    const CRON_HOOK           = 'rr_disk_daily_event';
+
+    const MAX_AGE_DAYS   = 14;
+    const WALK_BUDGET    = 20;     // seconden voor het tellen van de WordPress-map
+    const MAX_ITEMS      = 25;     // zoveel bestanden tonen/versturen
+    const MAX_DELETES    = 500;    // veiligheidsgrens per ronde
+
+    /**
+     * Bekende backupplekken, relatief aan de WordPress-map, met '/' als scheiding.
+     * Alleen bestanden die hier exact op passen komen in aanmerking.
+     */
+    const RULES = [
+        'updraftplus'     => '#^wp-content/updraft/backup_[^/]+$#',
+        'all-in-one'      => '#^wp-content/ai1wm-backups/[^/]+\.wpress$#i',
+        'duplicator'      => '#^wp-content/backups-dup-(lite|pro)/[^/]+\.(zip|daf|sql)$#i',
+        'wpvivid'         => '#^wp-content/wpvivid_backup/[^/]+\.zip$#i',
+        'backwpup'        => '#^wp-content/uploads/backwpup-[^/]+-backups/[^/]+\.(zip|tar|tar\.gz|tgz|tar\.bz2)$#i',
+        'sql-dump'        => '#^(wp-content/)?[^/]+\.(sql|sql\.gz|sql\.zip)$#i',
+        'claude-backups'  => '#^(wp-content/)?claude-backups/.+$#',
+    ];
+
+    /** Mappen (relatief) waar we zoeken; 'deep' = ook submappen. */
+    const SEARCH_DIRS = [
+        ''                          => false,
+        'wp-content'                => false,
+        'wp-content/updraft'        => false,
+        'wp-content/ai1wm-backups'  => false,
+        'wp-content/backups-dup-lite' => false,
+        'wp-content/backups-dup-pro'  => false,
+        'wp-content/wpvivid_backup' => false,
+        'claude-backups'            => true,
+        'wp-content/claude-backups' => true,
+    ];
+
+    // ── Opstarten ────────────────────────────────────────────────────────────
+
+    public static function disabled(): bool {
+        return defined( 'RR_DISK_DISABLE' ) && RR_DISK_DISABLE;
+    }
+
+    public static function cleanup_enabled(): bool {
+        return ! self::disabled() && get_option( self::OPT_CLEANUP_ENABLED, '0' ) === '1';
+    }
+
+    /** Wordt aangeroepen vanuit RankRepair::load_dependencies(). */
+    public static function boot(): void {
+        add_action( self::CRON_HOOK, [ __CLASS__, 'run' ] );
+        add_action( 'admin_post_rr_disk_toggle', [ __CLASS__, 'handle_toggle' ] );
+        add_action( 'admin_post_rr_disk_run_now', [ __CLASS__, 'handle_run_now' ] );
+        if ( self::disabled() ) {
+            return;
+        }
+        add_action( 'init', [ __CLASS__, 'schedule' ] );
+    }
+
+    public static function schedule(): void {
+        if ( ! wp_next_scheduled( self::CRON_HOOK ) ) {
+            // 's Nachts (03:00 UTC + willekeurig kwartier) zodat niet alle sites tegelijk draaien.
+            $next = strtotime( 'tomorrow 03:00 UTC' ) + wp_rand( 0, 900 );
+            wp_schedule_event( $next, 'daily', self::CRON_HOOK );
+        }
+    }
+
+    public static function unschedule(): void {
+        wp_clear_scheduled_hook( self::CRON_HOOK );
+    }
+
+    // ── Pure logica (getest zonder WordPress) ────────────────────────────────
+
+    /** Welke regel past op dit relatieve pad? null = geen backupplek, niet aankomen. */
+    public static function match_rule( string $rel ): ?string {
+        $rel = ltrim( str_replace( '\\', '/', $rel ), '/' );
+        if ( $rel === '' || strpos( $rel, '..' ) !== false ) {
+            return null;
+        }
+        foreach ( self::RULES as $name => $re ) {
+            if ( preg_match( $re, $rel ) ) {
+                return $name;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Uit een lijst gevonden bestanden de backups halen.
+     * $files: [ ['path' => rel, 'bytes' => int, 'mtime' => int, 'link' => bool], ... ]
+     * Geeft alle backups terug met 'rule', 'age_days' en 'due' (oud genoeg om weg te mogen).
+     */
+    public static function classify( array $files, int $now, int $max_age_days = self::MAX_AGE_DAYS ): array {
+        $out = [];
+        foreach ( $files as $f ) {
+            if ( ! empty( $f['link'] ) || ! isset( $f['path'] ) ) {
+                continue;
+            }
+            $rule = self::match_rule( (string) $f['path'] );
+            if ( $rule === null ) {
+                continue;
+            }
+            $mtime = (int) ( $f['mtime'] ?? 0 );
+            $age   = $mtime > 0 ? (int) floor( ( $now - $mtime ) / 86400 ) : 0;
+            $out[] = [
+                'path'     => (string) $f['path'],
+                'bytes'    => (int) ( $f['bytes'] ?? 0 ),
+                'rule'     => $rule,
+                'age_days' => max( 0, $age ),
+                'due'      => $mtime > 0 && $now - $mtime > $max_age_days * 86400,
+            ];
+        }
+        usort( $out, static function ( $a, $b ) {
+            return $b['bytes'] <=> $a['bytes'];
+        } );
+        return $out;
+    }
+
+    /** Is dit een tabel die op een losse backup lijkt? (alleen melden) */
+    public static function is_backup_table( string $name ): bool {
+        return (bool) preg_match( '/(backup|_bak$|_bak_|^bak_|_old$|_copy$|_copy_|_orig$|_tmp$)/i', $name );
+    }
+
+    /** Samenvatting voor de heartbeat en het beheerscherm. */
+    public static function summarize( array $backups, int $limit = self::MAX_ITEMS ): array {
+        $total = 0;
+        $due   = 0;
+        $due_n = 0;
+        foreach ( $backups as $b ) {
+            $total += (int) $b['bytes'];
+            if ( ! empty( $b['due'] ) ) {
+                $due += (int) $b['bytes'];
+                $due_n++;
+            }
+        }
+        return [
+            'count'     => count( $backups ),
+            'bytes'     => $total,
+            'due_count' => $due_n,
+            'due_bytes' => $due,
+            'items'     => array_slice( $backups, 0, $limit ),
+        ];
+    }
+
+    // ── Bestanden zoeken en meten ────────────────────────────────────────────
+
+    private static function root(): string {
+        $real = realpath( ABSPATH );
+        return rtrim( str_replace( '\\', '/', $real ?: ABSPATH ), '/' );
+    }
+
+    /** Zoek bestanden op de vaste plekken (+ backwpup-mappen in uploads). */
+    public static function scan_files(): array {
+        $root  = self::root();
+        $dirs  = self::SEARCH_DIRS;
+        foreach ( (array) @glob( $root . '/wp-content/uploads/backwpup-*-backups', GLOB_ONLYDIR ) as $d ) {
+            $dirs[ substr( str_replace( '\\', '/', (string) $d ), strlen( $root ) + 1 ) ] = false;
+        }
+        $files = [];
+        foreach ( $dirs as $rel_dir => $deep ) {
+            $abs = $rel_dir === '' ? $root : $root . '/' . $rel_dir;
+            if ( ! @is_dir( $abs ) || @is_link( $abs ) ) {
+                continue;
+            }
+            try {
+                $it = $deep
+                    ? new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $abs, FilesystemIterator::SKIP_DOTS ) )
+                    : new FilesystemIterator( $abs, FilesystemIterator::SKIP_DOTS );
+                foreach ( $it as $info ) {
+                    if ( count( $files ) >= 5000 ) {
+                        break;
+                    }
+                    if ( ! $info->isFile() && ! $info->isLink() ) {
+                        continue;
+                    }
+                    $path    = str_replace( '\\', '/', $info->getPathname() );
+                    $files[] = [
+                        'path'  => substr( $path, strlen( $root ) + 1 ),
+                        'bytes' => $info->isLink() ? 0 : (int) $info->getSize(),
+                        'mtime' => $info->isLink() ? 0 : (int) $info->getMTime(),
+                        'link'  => $info->isLink(),
+                    ];
+                }
+            } catch ( \Throwable $e ) {
+                continue;
+            }
+        }
+        return $files;
+    }
+
+    /** Grootte van de hele WordPress-map, met tijdslimiet. */
+    public static function measure_files(): array {
+        $root  = self::root();
+        $bytes = 0;
+        $count = 0;
+        $start = microtime( true );
+        $partial = false;
+        try {
+            $it = new RecursiveIteratorIterator(
+                new RecursiveDirectoryIterator( $root, FilesystemIterator::SKIP_DOTS ),
+                RecursiveIteratorIterator::LEAVES_ONLY,
+                RecursiveIteratorIterator::CATCH_GET_CHILD
+            );
+            foreach ( $it as $info ) {
+                if ( ( ++$count % 2000 ) === 0 && microtime( true ) - $start > self::WALK_BUDGET ) {
+                    $partial = true;
+                    break;
+                }
+                if ( $info->isFile() && ! $info->isLink() ) {
+                    $bytes += (int) $info->getSize();
+                }
+            }
+        } catch ( \Throwable $e ) {
+            $partial = true;
+        }
+        return [ 'bytes' => $bytes, 'files' => $count, 'partial' => $partial ];
+    }
+
+    /** Databasegrootte + tabellen die op een backup lijken. */
+    public static function measure_db(): array {
+        global $wpdb;
+        $rows = $wpdb->get_results( $wpdb->prepare(
+            'SELECT TABLE_NAME AS n, COALESCE(DATA_LENGTH,0)+COALESCE(INDEX_LENGTH,0) AS b, COALESCE(DATA_FREE,0) AS f FROM information_schema.TABLES WHERE TABLE_SCHEMA = %s',
+            DB_NAME
+        ), ARRAY_A );
+        $bytes  = 0;
+        $free   = 0;
+        $tables = [];
+        foreach ( (array) $rows as $r ) {
+            $bytes += (int) $r['b'];
+            $free  += (int) $r['f'];
+            if ( self::is_backup_table( (string) $r['n'] ) ) {
+                $tables[] = [ 'name' => (string) $r['n'], 'bytes' => (int) $r['b'] ];
+            }
+        }
+        usort( $tables, static function ( $a, $b ) {
+            return $b['bytes'] <=> $a['bytes'];
+        } );
+        return [ 'bytes' => $bytes, 'free_bytes' => $free, 'backup_tables' => array_slice( $tables, 0, 10 ) ];
+    }
+
+    // ── Dagelijkse ronde ─────────────────────────────────────────────────────
+
+    public static function run(): array {
+        if ( self::disabled() ) {
+            return [];
+        }
+        if ( get_transient( 'rr_disk_running' ) ) {
+            return (array) get_option( self::OPT_STATUS, [] );
+        }
+        set_transient( 'rr_disk_running', 1, 10 * MINUTE_IN_SECONDS );
+        try {
+            if ( self::cleanup_enabled() ) {
+                self::cleanup();
+            }
+            return self::measure();
+        } finally {
+            delete_transient( 'rr_disk_running' );
+        }
+    }
+
+    public static function measure(): array {
+        $now     = time();
+        $backups = self::classify( self::scan_files(), $now );
+        $files   = self::measure_files();
+        $db      = self::measure_db();
+        $last    = (array) get_option( self::OPT_LAST_CLEANUP, [] );
+        $status  = [
+            'measured_at'   => gmdate( 'c', $now ),
+            'scope'         => 'wordpress+db',
+            'files_bytes'   => $files['bytes'],
+            'files_count'   => $files['files'],
+            'files_partial' => $files['partial'],
+            'db_bytes'      => $db['bytes'],
+            'db_free_bytes' => $db['free_bytes'],
+            'total_bytes'   => $files['bytes'] + $db['bytes'],
+            'backups'       => self::summarize( $backups ),
+            'backup_tables' => $db['backup_tables'],
+            'cleanup'       => [
+                'enabled'       => self::cleanup_enabled(),
+                'max_age_days'  => self::MAX_AGE_DAYS,
+                'last_run_at'   => $last['at'] ?? null,
+                'deleted_count' => (int) ( $last['count'] ?? 0 ),
+                'deleted_bytes' => (int) ( $last['bytes'] ?? 0 ),
+            ],
+        ];
+        update_option( self::OPT_STATUS, $status, false );
+        return $status;
+    }
+
+    /** Verwijdert backups die oud genoeg zijn. Alleen aanroepen als opruimen aan staat. */
+    public static function cleanup(): array {
+        if ( ! self::cleanup_enabled() ) {
+            return [ 'count' => 0, 'bytes' => 0, 'items' => [] ];
+        }
+        $root    = self::root();
+        $now     = time();
+        $deleted = [];
+        $bytes   = 0;
+        foreach ( self::classify( self::scan_files(), $now ) as $b ) {
+            if ( empty( $b['due'] ) || count( $deleted ) >= self::MAX_DELETES ) {
+                continue;
+            }
+            $abs  = $root . '/' . $b['path'];
+            $real = realpath( $abs );
+            // Opnieuw controleren vlak voor het verwijderen.
+            if ( ! $real || @is_link( $abs ) || ! @is_file( $real ) ) {
+                continue;
+            }
+            $real = str_replace( '\\', '/', $real );
+            if ( strpos( $real, $root . '/' ) !== 0 || self::match_rule( substr( $real, strlen( $root ) + 1 ) ) === null ) {
+                continue;
+            }
+            if ( $now - (int) @filemtime( $real ) <= self::MAX_AGE_DAYS * 86400 ) {
+                continue;
+            }
+            if ( @unlink( $real ) ) {
+                $bytes    += $b['bytes'];
+                $deleted[] = [ 'path' => $b['path'], 'bytes' => $b['bytes'], 'rule' => $b['rule'] ];
+            }
+        }
+        // Lege claude-backups-mappen opruimen (alleen die).
+        foreach ( [ 'claude-backups', 'wp-content/claude-backups' ] as $d ) {
+            self::remove_empty_dirs( $root . '/' . $d );
+        }
+        $result = [ 'at' => gmdate( 'c', $now ), 'count' => count( $deleted ), 'bytes' => $bytes, 'items' => array_slice( $deleted, 0, 50 ) ];
+        update_option( self::OPT_LAST_CLEANUP, $result, false );
+        return $result;
+    }
+
+    private static function remove_empty_dirs( string $dir ): void {
+        if ( ! @is_dir( $dir ) || @is_link( $dir ) ) {
+            return;
+        }
+        foreach ( (array) @scandir( $dir ) as $e ) {
+            if ( $e !== '.' && $e !== '..' && @is_dir( $dir . '/' . $e ) ) {
+                self::remove_empty_dirs( $dir . '/' . $e );
+            }
+        }
+        @rmdir( $dir ); // lukt alleen als hij leeg is
+    }
+
+    /** Voor de heartbeat naar Level 4. null als er nog niet gemeten is. */
+    public static function heartbeat_block(): ?array {
+        if ( self::disabled() ) {
+            return null;
+        }
+        $s = get_option( self::OPT_STATUS, null );
+        if ( ! is_array( $s ) ) {
+            return null;
+        }
+        $s['cleanup']['enabled'] = self::cleanup_enabled();
+        return $s;
+    }
+
+    // ── Beheer (op de pagina "Level 4 koppeling") ────────────────────────────
+
+    private static function fmt( int $bytes ): string {
+        return size_format( $bytes, $bytes >= 1073741824 ? 2 : 1 ) ?: '0 B';
+    }
+
+    public static function render_admin_section(): void {
+        echo '<h2>' . esc_html__( 'Schijfruimte en backups', 'rankrepair' ) . '</h2>';
+        if ( self::disabled() ) {
+            echo '<p>' . esc_html__( 'Uit via wp-config (RR_DISK_DISABLE).', 'rankrepair' ) . '</p>';
+            return;
+        }
+        $on   = self::cleanup_enabled();
+        $s    = (array) get_option( self::OPT_STATUS, [] );
+        $last = (array) get_option( self::OPT_LAST_CLEANUP, [] );
+
+        echo '<p style="max-width:720px;color:#555">' . esc_html( sprintf(
+            __( 'Meet elke nacht hoeveel ruimte de WordPress-map en de database gebruiken en stuurt dat naar Level 4. Opruimen verwijdert alleen backupbestanden ouder dan %d dagen op bekende plekken (UpdraftPlus, All-in-One WP Migration, Duplicator, WPvivid, BackWPup, losse sql-dumps). Backups van de host en databasetabellen worden nooit aangeraakt.', 'rankrepair' ),
+            self::MAX_AGE_DAYS
+        ) ) . '</p>';
+
+        echo '<table class="form-table"><tbody>';
+        echo '<tr><th>' . esc_html__( 'Automatisch opruimen', 'rankrepair' ) . '</th><td>' . ( $on
+            ? '<span style="color:#1a7f37">●</span> ' . esc_html__( 'Aan', 'rankrepair' )
+            : '<span style="color:#666">●</span> ' . esc_html__( 'Uit (proefrun: er wordt niets verwijderd)', 'rankrepair' ) ) . '</td></tr>';
+        if ( ! empty( $s['measured_at'] ) ) {
+            echo '<tr><th>' . esc_html__( 'Laatste meting', 'rankrepair' ) . '</th><td>' . esc_html( human_time_diff( strtotime( $s['measured_at'] ) ) . ' ' . __( 'geleden', 'rankrepair' ) ) . '</td></tr>';
+            echo '<tr><th>' . esc_html__( 'Gebruikt', 'rankrepair' ) . '</th><td>' . esc_html( sprintf(
+                __( '%1$s totaal — bestanden %2$s%3$s, database %4$s', 'rankrepair' ),
+                self::fmt( (int) $s['total_bytes'] ),
+                self::fmt( (int) $s['files_bytes'] ),
+                ! empty( $s['files_partial'] ) ? ' ' . __( '(minstens; telling afgebroken)', 'rankrepair' ) : '',
+                self::fmt( (int) $s['db_bytes'] )
+            ) ) . '</td></tr>';
+            $b = (array) ( $s['backups'] ?? [] );
+            echo '<tr><th>' . esc_html__( 'Backupbestanden', 'rankrepair' ) . '</th><td>' . esc_html( sprintf(
+                __( '%1$d bestanden, %2$s — waarvan %3$d ouder dan %4$d dagen (%5$s)', 'rankrepair' ),
+                (int) ( $b['count'] ?? 0 ), self::fmt( (int) ( $b['bytes'] ?? 0 ) ),
+                (int) ( $b['due_count'] ?? 0 ), self::MAX_AGE_DAYS, self::fmt( (int) ( $b['due_bytes'] ?? 0 ) )
+            ) ) . '</td></tr>';
+        } else {
+            echo '<tr><th>' . esc_html__( 'Laatste meting', 'rankrepair' ) . '</th><td>' . esc_html__( 'nog niet', 'rankrepair' ) . '</td></tr>';
+        }
+        if ( ! empty( $last['at'] ) ) {
+            echo '<tr><th>' . esc_html__( 'Laatst opgeruimd', 'rankrepair' ) . '</th><td>' . esc_html( sprintf(
+                __( '%1$s geleden — %2$d bestanden, %3$s', 'rankrepair' ),
+                human_time_diff( strtotime( $last['at'] ) ), (int) $last['count'], self::fmt( (int) $last['bytes'] )
+            ) ) . '</td></tr>';
+        }
+        echo '</tbody></table>';
+
+        $items = (array) ( $s['backups']['items'] ?? [] );
+        if ( $items ) {
+            echo '<table class="widefat striped" style="max-width:900px"><thead><tr><th>' . esc_html__( 'Bestand', 'rankrepair' ) . '</th><th>' . esc_html__( 'Soort', 'rankrepair' ) . '</th><th>' . esc_html__( 'Grootte', 'rankrepair' ) . '</th><th>' . esc_html__( 'Leeftijd', 'rankrepair' ) . '</th><th></th></tr></thead><tbody>';
+            foreach ( $items as $it ) {
+                $due = ! empty( $it['due'] );
+                echo '<tr><td><code>' . esc_html( (string) $it['path'] ) . '</code></td><td>' . esc_html( (string) $it['rule'] ) . '</td><td>' . esc_html( self::fmt( (int) $it['bytes'] ) ) . '</td><td>' . esc_html( sprintf( __( '%d dagen', 'rankrepair' ), (int) $it['age_days'] ) ) . '</td><td>'
+                    . ( $due ? esc_html( $on ? __( 'gaat weg', 'rankrepair' ) : __( 'zou weg gaan', 'rankrepair' ) ) : esc_html__( 'blijft (te nieuw)', 'rankrepair' ) ) . '</td></tr>';
+            }
+            echo '</tbody></table>';
+        }
+        $tables = (array) ( $s['backup_tables'] ?? [] );
+        if ( $tables ) {
+            echo '<p><strong>' . esc_html__( 'Databasetabellen die op een backup lijken (niet automatisch verwijderd):', 'rankrepair' ) . '</strong></p><ul>';
+            foreach ( $tables as $t ) {
+                echo '<li><code>' . esc_html( (string) $t['name'] ) . '</code> — ' . esc_html( self::fmt( (int) $t['bytes'] ) ) . '</li>';
+            }
+            echo '</ul>';
+        }
+
+        echo '<p>';
+        echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" style="display:inline-block;margin-right:8px">';
+        wp_nonce_field( 'rr_disk_toggle' );
+        echo '<input type="hidden" name="action" value="rr_disk_toggle">';
+        echo '<input type="hidden" name="enable" value="' . ( $on ? '0' : '1' ) . '">';
+        echo '<button class="button">' . esc_html( $on ? __( 'Opruimen uitzetten', 'rankrepair' ) : __( 'Opruimen aanzetten', 'rankrepair' ) ) . '</button>';
+        echo '</form>';
+        echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" style="display:inline-block">';
+        wp_nonce_field( 'rr_disk_run_now' );
+        echo '<input type="hidden" name="action" value="rr_disk_run_now">';
+        echo '<button class="button">' . esc_html( $on ? __( 'Nu opruimen en meten', 'rankrepair' ) : __( 'Nu meten', 'rankrepair' ) ) . '</button>';
+        echo '</form>';
+        echo '</p>';
+    }
+
+    public static function handle_toggle(): void {
+        if ( ! current_user_can( 'manage_options' ) ) {
+            wp_die( 'forbidden' );
+        }
+        check_admin_referer( 'rr_disk_toggle' );
+        $enable = isset( $_POST['enable'] ) && $_POST['enable'] === '1';
+        update_option( self::OPT_CLEANUP_ENABLED, $enable ? '1' : '0', false );
+        // Aanzetten verwijdert nog niets: dat gebeurt bij de volgende nachtronde
+        // of via "Nu opruimen en meten".
+        wp_safe_redirect( admin_url( 'admin.php?page=rankrepair-level4&rr=disk' ) );
+        exit;
+    }
+
+    public static function handle_run_now(): void {
+        if ( ! current_user_can( 'manage_options' ) ) {
+            wp_die( 'forbidden' );
+        }
+        check_admin_referer( 'rr_disk_run_now' );
+        self::run();
+        wp_safe_redirect( admin_url( 'admin.php?page=rankrepair-level4&rr=disk' ) );
+        exit;
+    }
+
+    /** Bij verwijderen van de plugin. */
+    public static function uninstall(): void {
+        self::unschedule();
+        foreach ( [ self::OPT_CLEANUP_ENABLED, self::OPT_STATUS, self::OPT_LAST_CLEANUP ] as $o ) {
+            delete_option( $o );
+        }
+        delete_transient( 'rr_disk_running' );
+    }
+}
