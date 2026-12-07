@@ -352,8 +352,6 @@ class RR_Agent {
             'plugins'     => $plugin_list,
             'themes'      => $theme_list,
             'security'    => $security,
-            // Schijfruimte (laatste nachtmeting); null als er nog niet gemeten is.
-            'disk'        => class_exists( 'RR_Disk_Cleanup' ) ? RR_Disk_Cleanup::heartbeat_block() : null,
         ];
     }
 

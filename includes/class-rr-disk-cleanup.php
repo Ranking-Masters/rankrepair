@@ -4,8 +4,9 @@
  *
  * Werking:
  *  1. Eén keer per dag (WP-cron) meten we hoeveel ruimte de site gebruikt:
- *     de WordPress-map (ABSPATH) + de database. Dat komt in de heartbeat naar
- *     Level 4, dat bij 50% van het pakket een mail stuurt.
+ *     de WordPress-map (ABSPATH) + de database. Is de grootte van het pakket
+ *     ingevuld, dan mailt de site zelf bij 50% naar dev@rankingmasters.nl
+ *     (één keer; pas onder 45% weer). Ontvanger aanpassen: RR_DISK_ALERT_TO.
  *  2. We zoeken backupbestanden op een VASTE LIJST bekende plekken binnen de
  *     WordPress-map (UpdraftPlus, All-in-One WP Migration, Duplicator, WPvivid,
  *     BackWPup, losse sql-dumps, claude-backups). Alles daarbuiten raken we niet aan.
@@ -22,7 +23,7 @@
  * Mappen naast public/ (bv. claude-backups/, .vscode-server/) ziet deze module dus
  * niet en telt ze ook niet mee in de meting.
  *
- * Uitzetten (alles, ook meten): define('RR_DISK_DISABLE', true) in wp-config.php.
+ * Uitzetten (alles, ook meten en mailen): define('RR_DISK_DISABLE', true) in wp-config.php.
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -34,6 +35,12 @@ class RR_Disk_Cleanup {
     const OPT_CLEANUP_ENABLED = 'rr_disk_cleanup_enabled'; // '0' (standaard) of '1'
     const OPT_STATUS          = 'rr_disk_status';          // laatste meting
     const OPT_LAST_CLEANUP    = 'rr_disk_last_cleanup';    // laatste opruimronde
+    const OPT_QUOTA_GB        = 'rr_disk_quota_gb';        // grootte van het pakket in GB ('' = onbekend, geen mail)
+    const OPT_ALERTED_AT      = 'rr_disk_alerted_at';      // wanneer de 50%-mail ging (leeg = nog niet)
+
+    const ALERT_PCT      = 50;     // bij dit percentage van het pakket een mail
+    const REARM_PCT      = 45;     // pas hieronder mag er later weer een mail komen
+    const ALERT_TO       = 'dev@rankingmasters.nl';
     const CRON_HOOK           = 'rr_disk_daily_event';
 
     const MAX_AGE_DAYS   = 14;
@@ -83,6 +90,7 @@ class RR_Disk_Cleanup {
         add_action( self::CRON_HOOK, [ __CLASS__, 'run' ] );
         add_action( 'admin_post_rr_disk_toggle', [ __CLASS__, 'handle_toggle' ] );
         add_action( 'admin_post_rr_disk_run_now', [ __CLASS__, 'handle_run_now' ] );
+        add_action( 'admin_post_rr_disk_quota', [ __CLASS__, 'handle_quota' ] );
         if ( self::disabled() ) {
             return;
         }
@@ -153,7 +161,7 @@ class RR_Disk_Cleanup {
         return (bool) preg_match( '/(backup|_bak$|_bak_|^bak_|_old$|_copy$|_copy_|_orig$|_tmp$)/i', $name );
     }
 
-    /** Samenvatting voor de heartbeat en het beheerscherm. */
+    /** Samenvatting voor de mail en het beheerscherm. */
     public static function summarize( array $backups, int $limit = self::MAX_ITEMS ): array {
         $total = 0;
         $due   = 0;
@@ -171,6 +179,85 @@ class RR_Disk_Cleanup {
             'due_count' => $due_n,
             'due_bytes' => $due,
             'items'     => array_slice( $backups, 0, $limit ),
+        ];
+    }
+
+    /** Percentage van het pakket; null als het pakket onbekend is. */
+    public static function usage_pct( int $used_bytes, $quota_gb ): ?float {
+        $q = is_numeric( $quota_gb ) ? (float) $quota_gb : 0.0;
+        if ( $q <= 0 ) {
+            return null;
+        }
+        return round( $used_bytes / ( $q * 1073741824 ) * 100, 1 );
+    }
+
+    /**
+     * Wat moet er na een meting gebeuren?
+     *  'send'  = ≥ 50% en nog niet gemaild
+     *  'rearm' = < 45% terwijl er eerder gemaild is → weer scherp zetten
+     *  'none'  = niets
+     */
+    public static function decide_alert( ?float $pct, $alerted_at ): string {
+        if ( $pct === null ) {
+            return 'none';
+        }
+        if ( $pct >= self::ALERT_PCT ) {
+            return $alerted_at ? 'none' : 'send';
+        }
+        return ( $pct < self::REARM_PCT && $alerted_at ) ? 'rearm' : 'none';
+    }
+
+    public static function alert_recipients(): array {
+        $raw = ( defined( 'RR_DISK_ALERT_TO' ) && is_string( RR_DISK_ALERT_TO ) && trim( RR_DISK_ALERT_TO ) !== '' ) ? RR_DISK_ALERT_TO : self::ALERT_TO;
+        $out = [];
+        foreach ( explode( ',', $raw ) as $a ) {
+            $a = trim( $a );
+            if ( filter_var( $a, FILTER_VALIDATE_EMAIL ) ) {
+                $out[] = $a;
+            }
+        }
+        return $out;
+    }
+
+    /** Leesbare grootte zonder WordPress (voor mail en tests). */
+    public static function human_bytes( int $bytes ): string {
+        if ( $bytes >= 1073741824 ) {
+            return str_replace( '.', ',', (string) round( $bytes / 1073741824, 1 ) ) . ' GB';
+        }
+        return (string) round( $bytes / 1048576 ) . ' MB';
+    }
+
+    /** Onderwerp + tekst van de mail (puur). */
+    public static function alert_message( string $site_url, float $quota_gb, float $pct, array $status ): array {
+        $host = preg_replace( '#^https?://#', '', rtrim( $site_url, '/' ) );
+        $pct_s = str_replace( '.', ',', (string) $pct );
+        $q_s   = str_replace( '.', ',', (string) ( $quota_gb + 0 ) );
+        $b     = (array) ( $status['backups'] ?? [] );
+        $on    = ! empty( $status['cleanup']['enabled'] );
+        $lines = [
+            sprintf( '%s gebruikt %s van het pakket van %s GB (%s%%).', $host, self::human_bytes( (int) ( $status['total_bytes'] ?? 0 ) ), $q_s, $pct_s ),
+            '',
+            'WordPress-bestanden: ' . self::human_bytes( (int) ( $status['files_bytes'] ?? 0 ) ) . ( ! empty( $status['files_partial'] ) ? ' (minstens)' : '' ),
+            'Database: ' . self::human_bytes( (int) ( $status['db_bytes'] ?? 0 ) ),
+            'Backupbestanden: ' . ( ! empty( $b['count'] )
+                ? sprintf( '%d bestanden, %s (waarvan %s ouder dan %d dagen)', (int) $b['count'], self::human_bytes( (int) $b['bytes'] ), self::human_bytes( (int) ( $b['due_bytes'] ?? 0 ) ), self::MAX_AGE_DAYS )
+                : 'geen gevonden op de bekende plekken' ),
+            'Automatisch opruimen: ' . ( $on ? 'staat aan' : 'staat uit (aan te zetten in WordPress → RankRepair → Level 4 koppeling)' ),
+        ];
+        $tables = (array) ( $status['backup_tables'] ?? [] );
+        if ( $tables ) {
+            $lines[] = 'Backuptabellen in de database (niet automatisch verwijderd):';
+            foreach ( array_slice( $tables, 0, 5 ) as $t ) {
+                $lines[] = '  ' . $t['name'] . ' (' . self::human_bytes( (int) $t['bytes'] ) . ')';
+            }
+        }
+        $lines[] = '';
+        $lines[] = 'Gemeten door RankRepair: alleen de WordPress-map en de database. Mappen ernaast op de server ziet de plugin niet, dus het gebruik bij de host kan hoger zijn. Backups van de host tellen niet mee en worden nooit aangeraakt.';
+        $lines[] = '';
+        $lines[] = sprintf( 'Je krijgt deze mail één keer. Pas als de site onder %d%% is geweest en daarna weer boven %d%% komt, volgt een nieuwe.', self::REARM_PCT, self::ALERT_PCT );
+        return [
+            'subject' => sprintf( '%s: schijfruimte %s%% van %s GB', $host, $pct_s, $q_s ),
+            'body'    => implode( "\n", $lines ),
         ];
     }
 
@@ -316,8 +403,36 @@ class RR_Disk_Cleanup {
                 'deleted_bytes' => (int) ( $last['bytes'] ?? 0 ),
             ],
         ];
+        $pct            = self::usage_pct( (int) $status['total_bytes'], get_option( self::OPT_QUOTA_GB, '' ) );
+        $status['pct']  = $pct;
         update_option( self::OPT_STATUS, $status, false );
+        self::maybe_alert( $status );
         return $status;
+    }
+
+    /** Mail bij ≥ 50% van het pakket (één keer), weer scherp onder 45%. */
+    public static function maybe_alert( array $status ): string {
+        $quota  = get_option( self::OPT_QUOTA_GB, '' );
+        $pct    = self::usage_pct( (int) ( $status['total_bytes'] ?? 0 ), $quota );
+        $action = self::decide_alert( $pct, get_option( self::OPT_ALERTED_AT, '' ) );
+        if ( $action === 'rearm' ) {
+            delete_option( self::OPT_ALERTED_AT );
+            return $action;
+        }
+        if ( $action !== 'send' ) {
+            return $action;
+        }
+        $to = self::alert_recipients();
+        if ( ! $to ) {
+            return 'none';
+        }
+        $msg = self::alert_message( home_url(), (float) $quota, (float) $pct, $status );
+        $ok  = wp_mail( $to, $msg['subject'], $msg['body'] );
+        if ( $ok ) {
+            update_option( self::OPT_ALERTED_AT, gmdate( 'c' ), false );
+        }
+        // Mislukt: niets bewaren, de volgende nachtmeting probeert het opnieuw.
+        return $ok ? 'sent' : 'failed';
     }
 
     /** Verwijdert backups die oud genoeg zijn. Alleen aanroepen als opruimen aan staat. */
@@ -372,18 +487,6 @@ class RR_Disk_Cleanup {
         @rmdir( $dir ); // lukt alleen als hij leeg is
     }
 
-    /** Voor de heartbeat naar Level 4. null als er nog niet gemeten is. */
-    public static function heartbeat_block(): ?array {
-        if ( self::disabled() ) {
-            return null;
-        }
-        $s = get_option( self::OPT_STATUS, null );
-        if ( ! is_array( $s ) ) {
-            return null;
-        }
-        $s['cleanup']['enabled'] = self::cleanup_enabled();
-        return $s;
-    }
 
     // ── Beheer (op de pagina "Level 4 koppeling") ────────────────────────────
 
@@ -402,7 +505,7 @@ class RR_Disk_Cleanup {
         $last = (array) get_option( self::OPT_LAST_CLEANUP, [] );
 
         echo '<p style="max-width:720px;color:#555">' . esc_html( sprintf(
-            __( 'Meet elke nacht hoeveel ruimte de WordPress-map en de database gebruiken en stuurt dat naar Level 4. Opruimen verwijdert alleen backupbestanden ouder dan %d dagen op bekende plekken (UpdraftPlus, All-in-One WP Migration, Duplicator, WPvivid, BackWPup, losse sql-dumps). Backups van de host en databasetabellen worden nooit aangeraakt.', 'rankrepair' ),
+            __( 'Meet elke nacht hoeveel ruimte de WordPress-map en de database gebruiken en mailt bij 50%% van het pakket. Opruimen verwijdert alleen backupbestanden ouder dan %d dagen op bekende plekken (UpdraftPlus, All-in-One WP Migration, Duplicator, WPvivid, BackWPup, losse sql-dumps). Backups van de host en databasetabellen worden nooit aangeraakt.', 'rankrepair' ),
             self::MAX_AGE_DAYS
         ) ) . '</p>';
 
@@ -428,6 +531,25 @@ class RR_Disk_Cleanup {
         } else {
             echo '<tr><th>' . esc_html__( 'Laatste meting', 'rankrepair' ) . '</th><td>' . esc_html__( 'nog niet', 'rankrepair' ) . '</td></tr>';
         }
+        $quota   = get_option( self::OPT_QUOTA_GB, '' );
+        $alerted = (string) get_option( self::OPT_ALERTED_AT, '' );
+        echo '<tr><th>' . esc_html__( 'Pakket', 'rankrepair' ) . '</th><td>';
+        echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">';
+        wp_nonce_field( 'rr_disk_quota' );
+        echo '<input type="hidden" name="action" value="rr_disk_quota">';
+        echo '<label for="rr-disk-quota" class="screen-reader-text">' . esc_html__( 'Grootte van het pakket in GB', 'rankrepair' ) . '</label>';
+        echo '<input id="rr-disk-quota" name="quota_gb" type="text" inputmode="decimal" style="width:90px" placeholder="' . esc_attr__( 'bv. 10', 'rankrepair' ) . '" value="' . esc_attr( $quota === '' ? '' : str_replace( '.', ',', (string) $quota ) ) . '"> GB ';
+        echo '<button class="button">' . esc_html__( 'Opslaan', 'rankrepair' ) . '</button>';
+        echo '</form>';
+        echo '<p class="description">' . esc_html( sprintf(
+            __( 'Bij Kinsta: MyKinsta → Plan usage. Bij %1$d%% gaat er één mail naar %2$s. Leeg = geen mail.', 'rankrepair' ),
+            self::ALERT_PCT, implode( ', ', self::alert_recipients() )
+        ) ) . '</p>';
+        if ( isset( $s['pct'] ) && $s['pct'] !== null ) {
+            echo '<p><strong>' . esc_html( sprintf( __( '%s%% van het pakket in gebruik', 'rankrepair' ), str_replace( '.', ',', (string) $s['pct'] ) ) ) . '</strong>'
+                . ( $alerted !== '' ? ' — ' . esc_html( sprintf( __( 'mail verstuurd %s geleden', 'rankrepair' ), human_time_diff( strtotime( $alerted ) ) ) ) : '' ) . '</p>';
+        }
+        echo '</td></tr>';
         if ( ! empty( $last['at'] ) ) {
             echo '<tr><th>' . esc_html__( 'Laatst opgeruimd', 'rankrepair' ) . '</th><td>' . esc_html( sprintf(
                 __( '%1$s geleden — %2$d bestanden, %3$s', 'rankrepair' ),
@@ -483,6 +605,28 @@ class RR_Disk_Cleanup {
         exit;
     }
 
+    public static function handle_quota(): void {
+        if ( ! current_user_can( 'manage_options' ) ) {
+            wp_die( 'forbidden' );
+        }
+        check_admin_referer( 'rr_disk_quota' );
+        $raw = isset( $_POST['quota_gb'] ) ? trim( str_replace( ',', '.', sanitize_text_field( wp_unslash( $_POST['quota_gb'] ) ) ) ) : '';
+        if ( $raw === '' ) {
+            delete_option( self::OPT_QUOTA_GB );
+        } elseif ( is_numeric( $raw ) && (float) $raw > 0 && (float) $raw <= 100000 ) {
+            update_option( self::OPT_QUOTA_GB, (string) round( (float) $raw, 1 ), false );
+            // Meteen controleren met de laatste meting, niet pas vannacht.
+            $s = get_option( self::OPT_STATUS, null );
+            if ( is_array( $s ) ) {
+                $s['pct'] = self::usage_pct( (int) ( $s['total_bytes'] ?? 0 ), get_option( self::OPT_QUOTA_GB, '' ) );
+                update_option( self::OPT_STATUS, $s, false );
+                self::maybe_alert( $s );
+            }
+        }
+        wp_safe_redirect( admin_url( 'admin.php?page=rankrepair-level4&rr=disk' ) );
+        exit;
+    }
+
     public static function handle_run_now(): void {
         if ( ! current_user_can( 'manage_options' ) ) {
             wp_die( 'forbidden' );
@@ -496,7 +640,7 @@ class RR_Disk_Cleanup {
     /** Bij verwijderen van de plugin. */
     public static function uninstall(): void {
         self::unschedule();
-        foreach ( [ self::OPT_CLEANUP_ENABLED, self::OPT_STATUS, self::OPT_LAST_CLEANUP ] as $o ) {
+        foreach ( [ self::OPT_CLEANUP_ENABLED, self::OPT_STATUS, self::OPT_LAST_CLEANUP, self::OPT_QUOTA_GB, self::OPT_ALERTED_AT ] as $o ) {
             delete_option( $o );
         }
         delete_transient( 'rr_disk_running' );

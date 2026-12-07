@@ -17,6 +17,7 @@ function admin_url($p = '') { return 'https://x.test/wp-admin/' . $p; }
 function wp_nonce_field($a) { echo '<input type="hidden" name="_wpnonce" value="n">'; }
 function human_time_diff($t) { return '1 uur'; }
 function size_format($b, $d = 0) { return round($b / 1048576, $d) . ' MB'; }
+function esc_attr__($s, $d = null) { return esc_html($s); }
 
 require __DIR__ . '/../../includes/class-rr-disk-cleanup.php';
 
@@ -48,10 +49,15 @@ ok(strpos($h, 'wp_postmeta_backup') !== false, 'backuptabel getoond');
 ok(strpos($h, '<x>') === false && strpos($h, '&lt;x&gt;') !== false, 'paden ge-escaped');
 ok(strpos($h, 'Laatst opgeruimd') !== false, 'laatste ronde getoond');
 
-// 3. Heartbeat-blok volgt de schakelaar live
-$GLOBALS['__opts']['rr_disk_cleanup_enabled'] = '0';
-$hb = RR_Disk_Cleanup::heartbeat_block();
-ok(is_array($hb) && $hb['cleanup']['enabled'] === false, 'heartbeat: schakelaar uit doorgegeven');
+// 3. Pakket-veld en percentage
+$GLOBALS['__opts']['rr_disk_quota_gb'] = '10';
+$GLOBALS['__opts']['rr_disk_status']['pct'] = 25.0;
+$GLOBALS['__opts']['rr_disk_alerted_at'] = gmdate('c');
+ob_start(); RR_Disk_Cleanup::render_admin_section(); $h = ob_get_clean();
+ok(strpos($h, 'name="quota_gb"') !== false && strpos($h, 'value="10"') !== false, 'pakketveld met waarde');
+ok(strpos($h, '25% van het pakket') !== false, 'percentage getoond');
+ok(strpos($h, 'mail verstuurd') !== false, 'verstuurde mail getoond');
+ok(strpos($h, 'dev@rankingmasters.nl') !== false, 'ontvanger getoond');
 
 if ($fail) { fwrite(STDERR, "$fail FAILED\n"); exit(1); }
 echo "ALL PASS\n";

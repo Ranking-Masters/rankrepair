@@ -135,8 +135,42 @@ ok(file_exists($outside), 'bestand achter symlink blijft');
 ok(!is_dir(ABSPATH . 'claude-backups'), 'lege claude-backups-map opgeruimd');
 ok(($GLOBALS['__opts']['rr_disk_last_cleanup']['count'] ?? 0) === 4, 'laatste ronde bewaard');
 
-// Uitgezet via wp-config wint niet hier (constante pas aan het eind testen kan niet terug); wel: heartbeat zonder meting = null.
-ok(RR_Disk_Cleanup::heartbeat_block() === null, 'heartbeat zonder meting: null');
+// ---------------------------------------------------------------------------
+// Mail bij 50% van het pakket
+// ---------------------------------------------------------------------------
+$GB = 1073741824;
+ok(RR_Disk_Cleanup::usage_pct(5 * $GB, '10') === 50.0, 'pct: 5 van 10 GB = 50');
+ok(RR_Disk_Cleanup::usage_pct(5 * $GB, '') === null, 'pct: geen pakket = null');
+ok(RR_Disk_Cleanup::usage_pct(5 * $GB, 'abc') === null, 'pct: onzin = null');
+ok(RR_Disk_Cleanup::decide_alert(50.0, '') === 'send', 'precies 50% = mailen');
+ok(RR_Disk_Cleanup::decide_alert(80.0, '2026-12-01T00:00:00Z') === 'none', 'al gemaild = niet nog eens');
+ok(RR_Disk_Cleanup::decide_alert(47.0, '2026-12-01T00:00:00Z') === 'none', '45-50% na mail = niets (geen gestuiter)');
+ok(RR_Disk_Cleanup::decide_alert(30.0, '2026-12-01T00:00:00Z') === 'rearm', 'onder 45% na mail = weer scherp');
+ok(RR_Disk_Cleanup::decide_alert(null, '') === 'none', 'geen pakket = niets');
+ok(RR_Disk_Cleanup::alert_recipients() === ['dev@rankingmasters.nl'], 'standaard naar dev@');
+
+$status = ['total_bytes' => (int) (5.5 * $GB), 'files_bytes' => 4 * $GB, 'db_bytes' => (int) (1.5 * $GB),
+    'backups' => ['count' => 2, 'bytes' => (int) (1.1 * $GB), 'due_bytes' => $GB],
+    'backup_tables' => [['name' => 'wp_postmeta_backup_mtw_orders', 'bytes' => 444 * 1048576]],
+    'cleanup' => ['enabled' => false]];
+$m = RR_Disk_Cleanup::alert_message('https://sabe-verpakkingen.nl/', 10.0, 55.0, $status);
+ok($m['subject'] === 'sabe-verpakkingen.nl: schijfruimte 55% van 10 GB', 'mail-onderwerp');
+ok(strpos($m['body'], '5,5 GB van het pakket van 10 GB') !== false, 'mail: gebruik');
+ok(strpos($m['body'], 'wp_postmeta_backup_mtw_orders (444 MB)') !== false, 'mail: backuptabel');
+ok(strpos($m['body'], 'staat uit') !== false, 'mail: opruimstatus');
+
+$GLOBALS['__mails'] = [];
+function wp_mail($to, $sub, $body) { $GLOBALS['__mails'][] = [$to, $sub]; return $GLOBALS['__mail_ok'] ?? true; }
+function home_url() { return 'https://sabe-verpakkingen.nl'; }
+$GLOBALS['__opts']['rr_disk_quota_gb'] = '10';
+$GLOBALS['__mail_ok'] = false;
+ok(RR_Disk_Cleanup::maybe_alert($status) === 'failed' && !isset($GLOBALS['__opts']['rr_disk_alerted_at']), 'mail mislukt: niets bewaard, volgende keer opnieuw');
+$GLOBALS['__mail_ok'] = true;
+ok(RR_Disk_Cleanup::maybe_alert($status) === 'sent', 'mail verstuurd');
+ok(RR_Disk_Cleanup::maybe_alert($status) === 'none' && count($GLOBALS['__mails']) === 2, 'tweede meting: geen nieuwe mail');
+ok(RR_Disk_Cleanup::maybe_alert(['total_bytes' => 2 * $GB]) === 'rearm' && !isset($GLOBALS['__opts']['rr_disk_alerted_at']), 'opgeruimd naar 20%: weer scherp');
+unset($GLOBALS['__opts']['rr_disk_quota_gb']);
+ok(RR_Disk_Cleanup::maybe_alert($status) === 'none', 'geen pakket ingevuld: geen mail');
 
 // measure_files telt de map
 $m = RR_Disk_Cleanup::measure_files();
