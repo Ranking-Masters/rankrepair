@@ -262,7 +262,7 @@ class RR_Addon_Structured_Data extends RR_Addon_Base {
                         'rr_sd_schema_breadcrumb'   => [__('BreadcrumbList', 'rankrepair'), __('Auto uit URL-hiërarchie / WC categorie-ouders', 'rankrepair')],
                         'rr_sd_schema_product'      => [__('Product + Offer', 'rankrepair'), __('WooCommerce productpagina\'s — prijs, voorraad, reviews', 'rankrepair')],
                         'rr_sd_schema_productgroup' => [__('ProductGroup', 'rankrepair'),   __('WooCommerce categorie-pagina\'s met sub-categorieën', 'rankrepair')],
-                        'rr_sd_schema_faqpage'      => [__('FAQPage', 'rankrepair'),        __('Pagina\'s met Gutenberg FAQ-block of ACF "faqs" repeater', 'rankrepair')],
+                        'rr_sd_schema_faqpage'      => [__('FAQPage', 'rankrepair'),        __('Pagina\'s met een Divi-toggle of -accordeon met een vraag als titel (eindigt op ?), een Yoast- of Rank Math-FAQ-block, of een ACF-repeater "faqs"', 'rankrepair')],
                     ],
                 ],
             ],

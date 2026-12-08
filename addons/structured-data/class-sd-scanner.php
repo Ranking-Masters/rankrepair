@@ -78,7 +78,7 @@ class RR_SD_Scanner {
                             <span class="rr-sd-total"><strong><?php echo count($schemas); ?></strong> <?php _e('schemas', 'rankrepair'); ?></span>
                             <span class="rr-sd-total rr-sd-total--danger"><strong><?php echo (int) $totals['errors']; ?></strong> <?php _e('FOUTEN', 'rankrepair'); ?></span>
                             <span class="rr-sd-total rr-sd-total--warning"><strong><?php echo (int) $totals['warnings']; ?></strong> <?php _e('WAARSCHUWINGEN', 'rankrepair'); ?></span>
-                            <?php $suggested = $this->suggested_schemas_for($selected, $schemas); ?>
+                            <?php $suggested = $this->suggested_schemas_for($selected, $schemas, $sample_url); ?>
                             <?php if (!empty($suggested)): ?>
                             <span class="rr-sd-total rr-sd-total--add"><strong>+<?php echo count($suggested); ?></strong> <?php _e('aan te vullen', 'rankrepair'); ?></span>
                             <?php endif; ?>
@@ -106,6 +106,8 @@ class RR_SD_Scanner {
                         </a>
                     </div>
                     <?php endif; ?>
+
+                    <?php $this->render_faq_hint(); ?>
 
                     <?php if (empty($schemas)): ?>
                         <p class="rr-sd-empty"><?php _e('Geen JSON-LD gevonden op deze pagina.', 'rankrepair'); ?></p>
@@ -712,7 +714,28 @@ class RR_SD_Scanner {
         return '';
     }
 
-    private function suggested_schemas_for(string $type, array $existing): array {
+    /** Post-ID van de voorbeeldpagina als FAQPage aan staat maar daar geen FAQ te vinden is; anders null. */
+    private ?int $faq_missing_post = null;
+
+    /**
+     * FAQPage staat aan, maar de voorbeeldpagina heeft geen FAQ die RankRepair kan lezen. Dan helpt
+     * "Configureer in Instellingen" niet (daar staat FAQPage al aan): leg uit waar de FAQ moet staan.
+     */
+    private function render_faq_hint(): void {
+        if ($this->faq_missing_post === null) return;
+        $edit = $this->faq_missing_post ? get_edit_post_link($this->faq_missing_post, 'edit') : '';
+        ?>
+        <div class="notice notice-info inline" style="margin:0 0 16px;padding:10px 14px">
+            <p><strong><?php _e('FAQPage staat aan, maar op deze pagina is geen FAQ gevonden.', 'rankrepair'); ?></strong></p>
+            <p><?php _e('RankRepair maakt een FAQPage van: een Divi-toggle of -accordeon met een vraag als titel (de titel eindigt op een vraagteken), een FAQ-block van Yoast of Rank Math, of een ACF-repeater "faqs" met de velden question/answer (of vraag/antwoord). Zet de FAQ op een van die manieren op de pagina; daarna verschijnt de FAQPage vanzelf (leeg eventueel de cache).', 'rankrepair'); ?></p>
+            <?php if ($edit): ?>
+            <p><a href="<?php echo esc_url($edit); ?>" class="button button-secondary"><?php _e('Bewerk deze pagina →', 'rankrepair'); ?></a></p>
+            <?php endif; ?>
+        </div>
+        <?php
+    }
+
+    private function suggested_schemas_for(string $type, array $existing, string $sample_url = ''): array {
         $existing_types = [];
         foreach ($existing as $s) {
             $t = $s['data']['@type'] ?? '';
@@ -737,8 +760,18 @@ class RR_SD_Scanner {
         if ($type === 'product_cat' && !$has('ProductGroup') && !$has('ItemList') && get_option('rr_sd_schema_productgroup', '1') === '1') {
             $out[] = ['type' => 'ProductGroup', 'note' => __('varianten uit sub-categorieën', 'rankrepair')];
         }
+        // FAQPage alleen voorstellen als er op de voorbeeldpagina echt een FAQ staat die RankRepair kan
+        // lezen. Zonder FAQ valt er niets aan te vullen: dan een uitleg in plaats van een voorstel.
+        $this->faq_missing_post = null;
         if (in_array($type, ['post', 'page'], true) && !$has('FAQPage') && get_option('rr_sd_schema_faqpage', '1') === '1') {
-            $out[] = ['type' => 'FAQPage', 'note' => __('indien FAQ-block aanwezig', 'rankrepair')];
+            $post_id = $sample_url ? (int) url_to_postid($sample_url) : 0;
+            $faq     = $post_id ? (new RR_SD_Builder())->build_faqpage(['post_id' => $post_id]) : null;
+            if ($faq) {
+                /* translators: %d: aantal vragen */
+                $out[] = ['type' => 'FAQPage', 'note' => sprintf(__('%d vragen gevonden — verschijnt na het legen van de cache', 'rankrepair'), count($faq['mainEntity']))];
+            } else {
+                $this->faq_missing_post = $post_id;
+            }
         }
         return $out;
     }
