@@ -57,6 +57,7 @@ ob_start(); RR_Disk_Cleanup::render_admin_section(); $h = ob_get_clean();
 ok(strpos($h, 'name="quota_gb"') !== false && strpos($h, 'value="10"') !== false, 'pakketveld met waarde');
 ok(strpos($h, 'Grootte van de site') !== false && strpos($h, '(23,3%)') !== false, 'grootte van de site + percentage (berekend uit de meting)');
 ok(strpos($h, 'mailgrens') !== false, 'balk met mailgrens');
+ok(strpos($h, 'Backups ') !== false && strpos($h, 'Vrij ') !== false, 'legenda site/backups/vrij');
 ok(strpos($h, 'Mail verstuurd') !== false, 'verstuurde mail getoond');
 ok(strpos($h, 'dev@rankingmasters.nl') !== false, 'ontvanger getoond');
 

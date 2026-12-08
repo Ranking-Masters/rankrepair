@@ -159,6 +159,17 @@ ok(strpos($m['body'], '5,5 GB van het pakket van 10 GB') !== false, 'mail: gebru
 ok(strpos($m['body'], 'wp_postmeta_backup_mtw_orders (444 MB)') !== false, 'mail: backuptabel');
 ok(strpos($m['body'], 'staat uit') !== false, 'mail: opruimstatus');
 
+// Verdeling van de balk
+$sp = RR_Disk_Cleanup::usage_split(2 * $GB, (int) (0.5 * $GB), '10');
+ok($sp['site'] === 15.0 && $sp['backups'] === 5.0 && $sp['free'] === 80.0, 'balk: 15% site, 5% backups, 80% vrij');
+ok($sp['free_bytes'] === 8 * $GB, 'balk: 8 GB vrij');
+$sp = RR_Disk_Cleanup::usage_split(2 * $GB, (int) (0.5 * $GB), '');
+ok($sp['site'] === 75.0 && $sp['backups'] === 25.0 && $sp['free'] === null, 'zonder pakket: 100% = site');
+$sp = RR_Disk_Cleanup::usage_split(12 * $GB, 2 * $GB, '10');
+ok($sp['free'] === 0.0 && abs($sp['site'] + $sp['backups'] - 100) < 0.2, 'boven het pakket: balk vol, niet breder');
+$sp = RR_Disk_Cleanup::usage_split(1 * $GB, 5 * $GB, '10');
+ok($sp['backup_bytes'] === $GB && $sp['site_bytes'] === 0, 'backups nooit groter dan het totaal');
+
 $GLOBALS['__mails'] = [];
 function wp_mail($to, $sub, $body) { $GLOBALS['__mails'][] = [$to, $sub]; return $GLOBALS['__mail_ok'] ?? true; }
 function home_url() { return 'https://sabe-verpakkingen.nl'; }

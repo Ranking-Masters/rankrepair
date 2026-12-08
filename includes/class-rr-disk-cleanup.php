@@ -494,6 +494,65 @@ class RR_Disk_Cleanup {
         return size_format( $bytes, $bytes >= 1073741824 ? 2 : 1 ) ?: '0 B';
     }
 
+    /**
+     * Verdeling van de balk in procenten (puur, getest).
+     * Met pakket: 100% = het pakket → site (zonder backups), backups, vrij.
+     * Zonder pakket: 100% = de site → site, backups (vrij = null).
+     */
+    public static function usage_split( int $total_bytes, int $backup_bytes, $quota_gb ): array {
+        $total   = max( 0, $total_bytes );
+        $backups = min( max( 0, $backup_bytes ), $total );
+        $site    = $total - $backups;
+        $q       = is_numeric( $quota_gb ) && (float) $quota_gb > 0 ? (float) $quota_gb * 1073741824 : 0.0;
+        $base    = $q > 0 ? max( $q, (float) $total ) : (float) $total; // boven het pakket: balk = 100% vol
+        if ( $base <= 0 ) {
+            return [ 'site' => 0.0, 'backups' => 0.0, 'free' => $q > 0 ? 100.0 : null, 'site_bytes' => 0, 'backup_bytes' => 0, 'free_bytes' => $q > 0 ? (int) $q : null ];
+        }
+        $site_p   = round( $site / $base * 100, 1 );
+        $backup_p = round( $backups / $base * 100, 1 );
+        return [
+            'site'         => $site_p,
+            'backups'      => $backup_p,
+            'free'         => $q > 0 ? max( 0.0, round( 100 - $site_p - $backup_p, 1 ) ) : null,
+            'site_bytes'   => $site,
+            'backup_bytes' => $backups,
+            'free_bytes'   => $q > 0 ? (int) max( 0, $q - $total ) : null,
+        ];
+    }
+
+    private static function usage_bar_html( int $total_bytes, int $backup_bytes, $quota_gb ): string {
+        $sp     = self::usage_split( $total_bytes, $backup_bytes, $quota_gb );
+        $c_site = '#2271b1';
+        $c_bak  = '#d63638';
+        $c_free = '#dcdcde';
+        $pct    = fn( $v ) => str_replace( '.', ',', (string) $v ) . '%';
+        $label  = sprintf(
+            __( 'Site %1$s, backups %2$s', 'rankrepair' ),
+            $pct( $sp['site'] ), $pct( $sp['backups'] )
+        ) . ( $sp['free'] !== null ? ', ' . sprintf( __( 'vrij %s', 'rankrepair' ), $pct( $sp['free'] ) ) : '' );
+
+        $h  = '<div role="img" aria-label="' . esc_attr( $label ) . '" style="position:relative;display:flex;max-width:520px;height:16px;background:' . $c_free . ';border-radius:4px;overflow:hidden;margin:8px 0 6px">';
+        $h .= '<div style="width:' . esc_attr( (string) $sp['site'] ) . '%;background:' . $c_site . '"></div>';
+        $h .= '<div style="width:' . esc_attr( (string) $sp['backups'] ) . '%;background:' . $c_bak . '"></div>';
+        if ( $sp['free'] !== null ) {
+            $h .= '<div title="' . esc_attr( sprintf( __( 'mailgrens %d%%', 'rankrepair' ), self::ALERT_PCT ) ) . '" style="position:absolute;left:' . (int) self::ALERT_PCT . '%;top:0;width:2px;height:16px;background:#1d2327"></div>';
+        }
+        $h .= '</div>';
+
+        $dot = fn( $c ) => '<span aria-hidden="true" style="display:inline-block;width:10px;height:10px;border-radius:2px;background:' . $c . ';margin-right:5px;vertical-align:-1px"></span>';
+        $h  .= '<div style="display:flex;flex-wrap:wrap;gap:4px 18px;font-size:12px;color:#3c434a">';
+        $h  .= '<span>' . $dot( $c_site ) . esc_html( sprintf( __( 'Site %1$s (%2$s)', 'rankrepair' ), self::fmt( $sp['site_bytes'] ), $pct( $sp['site'] ) ) ) . '</span>';
+        $h  .= '<span>' . $dot( $c_bak ) . esc_html( sprintf( __( 'Backups %1$s (%2$s)', 'rankrepair' ), self::fmt( $sp['backup_bytes'] ), $pct( $sp['backups'] ) ) ) . '</span>';
+        if ( $sp['free'] !== null ) {
+            $h .= '<span>' . $dot( $c_free ) . esc_html( sprintf( __( 'Vrij %1$s (%2$s)', 'rankrepair' ), self::fmt( (int) $sp['free_bytes'] ), $pct( $sp['free'] ) ) ) . '</span>';
+            $h .= '<span><span aria-hidden="true" style="display:inline-block;width:2px;height:10px;background:#1d2327;margin-right:5px;vertical-align:-1px"></span>' . esc_html( sprintf( __( 'mailgrens %d%%', 'rankrepair' ), self::ALERT_PCT ) ) . '</span>';
+        } else {
+            $h .= '<span style="color:#646970">' . esc_html__( 'Vul het pakket in om de vrije ruimte te zien.', 'rankrepair' ) . '</span>';
+        }
+        $h .= '</div>';
+        return $h;
+    }
+
     public static function render_admin_section(): void {
         echo '<h2>' . esc_html__( 'Schijfruimte en backups', 'rankrepair' ) . '</h2>';
         if ( self::disabled() ) {
@@ -526,19 +585,11 @@ class RR_Disk_Cleanup {
                     str_replace( '.', ',', (string) ( (float) $quota_now + 0 ) ),
                     str_replace( '.', ',', (string) $pct_now )
                 ) );
-                $w     = min( 100, max( 0, $pct_now ) );
-                $color = $pct_now >= self::ALERT_PCT ? '#d63638' : ( $pct_now >= 40 ? '#dba617' : '#00a32a' );
-                echo '<div role="img" aria-label="' . esc_attr( sprintf( __( '%s%% van het pakket in gebruik', 'rankrepair' ), str_replace( '.', ',', (string) $pct_now ) ) ) . '" style="position:relative;max-width:420px;height:10px;background:#dcdcde;border-radius:5px;margin:6px 0 4px">'
-                    . '<div style="width:' . esc_attr( (string) $w ) . '%;height:10px;background:' . esc_attr( $color ) . ';border-radius:5px"></div>'
-                    . '<div title="' . esc_attr__( 'mailgrens', 'rankrepair' ) . '" style="position:absolute;left:' . (int) self::ALERT_PCT . '%;top:-3px;width:2px;height:16px;background:#1d2327"></div></div>';
             }
-            echo '<div class="description" style="font-style:normal">' . esc_html( sprintf(
-                __( 'Bestanden %1$s%2$s + database %3$s. Daarvan backupbestanden: %4$s.', 'rankrepair' ),
-                self::fmt( (int) $s['files_bytes'] ),
-                ! empty( $s['files_partial'] ) ? ' ' . __( '(minstens; telling afgebroken)', 'rankrepair' ) : '',
-                self::fmt( (int) $s['db_bytes'] ),
-                self::fmt( $backup_b )
-            ) ) . '</div>';
+            echo self::usage_bar_html( (int) $s['total_bytes'], $backup_b, $quota_now );
+            if ( ! empty( $s['files_partial'] ) ) {
+                echo '<div class="description">' . esc_html__( 'Telling van de bestanden afgebroken: de site is minstens zo groot.', 'rankrepair' ) . '</div>';
+            }
             echo '</td></tr>';
             $b = (array) ( $s['backups'] ?? [] );
             echo '<tr><th>' . esc_html__( 'Backupbestanden', 'rankrepair' ) . '</th><td>' . esc_html( sprintf(
