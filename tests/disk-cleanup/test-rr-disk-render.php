@@ -55,8 +55,9 @@ $GLOBALS['__opts']['rr_disk_status']['pct'] = 25.0;
 $GLOBALS['__opts']['rr_disk_alerted_at'] = gmdate('c');
 ob_start(); RR_Disk_Cleanup::render_admin_section(); $h = ob_get_clean();
 ok(strpos($h, 'name="quota_gb"') !== false && strpos($h, 'value="10"') !== false, 'pakketveld met waarde');
-ok(strpos($h, '25% van het pakket') !== false, 'percentage getoond');
-ok(strpos($h, 'mail verstuurd') !== false, 'verstuurde mail getoond');
+ok(strpos($h, 'Grootte van de site') !== false && strpos($h, '(23,3%)') !== false, 'grootte van de site + percentage (berekend uit de meting)');
+ok(strpos($h, 'mailgrens') !== false, 'balk met mailgrens');
+ok(strpos($h, 'Mail verstuurd') !== false, 'verstuurde mail getoond');
 ok(strpos($h, 'dev@rankingmasters.nl') !== false, 'ontvanger getoond');
 
 if ($fail) { fwrite(STDERR, "$fail FAILED\n"); exit(1); }

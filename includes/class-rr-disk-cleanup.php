@@ -515,13 +515,31 @@ class RR_Disk_Cleanup {
             : '<span style="color:#666">●</span> ' . esc_html__( 'Uit (proefrun: er wordt niets verwijderd)', 'rankrepair' ) ) . '</td></tr>';
         if ( ! empty( $s['measured_at'] ) ) {
             echo '<tr><th>' . esc_html__( 'Laatste meting', 'rankrepair' ) . '</th><td>' . esc_html( human_time_diff( strtotime( $s['measured_at'] ) ) . ' ' . __( 'geleden', 'rankrepair' ) ) . '</td></tr>';
-            echo '<tr><th>' . esc_html__( 'Gebruikt', 'rankrepair' ) . '</th><td>' . esc_html( sprintf(
-                __( '%1$s totaal — bestanden %2$s%3$s, database %4$s', 'rankrepair' ),
-                self::fmt( (int) $s['total_bytes'] ),
+            $quota_now = get_option( self::OPT_QUOTA_GB, '' );
+            $pct_now   = self::usage_pct( (int) $s['total_bytes'], $quota_now );
+            $backup_b  = (int) ( $s['backups']['bytes'] ?? 0 );
+            echo '<tr><th>' . esc_html__( 'Grootte van de site', 'rankrepair' ) . '</th><td>';
+            echo '<strong style="font-size:15px">' . esc_html( self::fmt( (int) $s['total_bytes'] ) ) . '</strong>';
+            if ( $pct_now !== null ) {
+                echo ' ' . esc_html( sprintf(
+                    __( 'van %1$s GB (%2$s%%)', 'rankrepair' ),
+                    str_replace( '.', ',', (string) ( (float) $quota_now + 0 ) ),
+                    str_replace( '.', ',', (string) $pct_now )
+                ) );
+                $w     = min( 100, max( 0, $pct_now ) );
+                $color = $pct_now >= self::ALERT_PCT ? '#d63638' : ( $pct_now >= 40 ? '#dba617' : '#00a32a' );
+                echo '<div role="img" aria-label="' . esc_attr( sprintf( __( '%s%% van het pakket in gebruik', 'rankrepair' ), str_replace( '.', ',', (string) $pct_now ) ) ) . '" style="position:relative;max-width:420px;height:10px;background:#dcdcde;border-radius:5px;margin:6px 0 4px">'
+                    . '<div style="width:' . esc_attr( (string) $w ) . '%;height:10px;background:' . esc_attr( $color ) . ';border-radius:5px"></div>'
+                    . '<div title="' . esc_attr__( 'mailgrens', 'rankrepair' ) . '" style="position:absolute;left:' . (int) self::ALERT_PCT . '%;top:-3px;width:2px;height:16px;background:#1d2327"></div></div>';
+            }
+            echo '<div class="description" style="font-style:normal">' . esc_html( sprintf(
+                __( 'Bestanden %1$s%2$s + database %3$s. Daarvan backupbestanden: %4$s.', 'rankrepair' ),
                 self::fmt( (int) $s['files_bytes'] ),
                 ! empty( $s['files_partial'] ) ? ' ' . __( '(minstens; telling afgebroken)', 'rankrepair' ) : '',
-                self::fmt( (int) $s['db_bytes'] )
-            ) ) . '</td></tr>';
+                self::fmt( (int) $s['db_bytes'] ),
+                self::fmt( $backup_b )
+            ) ) . '</div>';
+            echo '</td></tr>';
             $b = (array) ( $s['backups'] ?? [] );
             echo '<tr><th>' . esc_html__( 'Backupbestanden', 'rankrepair' ) . '</th><td>' . esc_html( sprintf(
                 __( '%1$d bestanden, %2$s — waarvan %3$d ouder dan %4$d dagen (%5$s)', 'rankrepair' ),
@@ -545,9 +563,8 @@ class RR_Disk_Cleanup {
             __( 'Bij Kinsta: MyKinsta → Plan usage. Bij %1$d%% gaat er één mail naar %2$s. Leeg = geen mail.', 'rankrepair' ),
             self::ALERT_PCT, implode( ', ', self::alert_recipients() )
         ) ) . '</p>';
-        if ( isset( $s['pct'] ) && $s['pct'] !== null ) {
-            echo '<p><strong>' . esc_html( sprintf( __( '%s%% van het pakket in gebruik', 'rankrepair' ), str_replace( '.', ',', (string) $s['pct'] ) ) ) . '</strong>'
-                . ( $alerted !== '' ? ' — ' . esc_html( sprintf( __( 'mail verstuurd %s geleden', 'rankrepair' ), human_time_diff( strtotime( $alerted ) ) ) ) : '' ) . '</p>';
+        if ( $alerted !== '' ) {
+            echo '<p>' . esc_html( sprintf( __( 'Mail verstuurd %s geleden (boven 50%%).', 'rankrepair' ), human_time_diff( strtotime( $alerted ) ) ) ) . '</p>';
         }
         echo '</td></tr>';
         if ( ! empty( $last['at'] ) ) {
