@@ -4,7 +4,7 @@ Tags: seo, meta titles, meta descriptions, pagespeed, optimization
 Requires at least: 5.8
 Tested up to: 6.7
 Requires PHP: 7.4
-Stable tag: 1.9.13
+Stable tag: 1.9.14
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -60,6 +60,11 @@ Ga naar de Google Cloud Console, maak een project aan en activeer de PageSpeed I
 Ja! RankRepair is modulair opgebouwd. Je kunt eenvoudig nieuwe add-ons toevoegen door de RR_Addon_Base class te extenden.
 
 == Changelog ==
+
+= 1.9.14 =
+* Structured data: FAQPage wordt nu ook gemaakt van Divi-toggles en -accordeons met een vraag als titel (eindigt op een vraagteken). Op Divi-sites kwam er eerder nooit een FAQPage.
+* Inspector: FAQPage staat alleen nog bij "aan te vullen" als er echt een FAQ op de pagina staat; anders legt hij uit waar de FAQ moet staan, met een knop naar de pagina (in plaats van naar de instellingen, waar FAQPage al aan stond).
+* ACF-repeater "faqs": de velden vraag/antwoord werken nu ook (naast question/answer).
 
 = 1.9.13 =
 * Nieuw: PHP-workers meten voor Level 4. Per verzoek wordt start/eindtijd in een afgeschermde map in uploads gelogd (meten kan een verzoek nooit breken); elke 5 minuten stuurt een cron de bezetting per minuut naar Level 4, waar overbelasting zichtbaar wordt en een melding kan volgen. Werkt alleen op sites die aan Level 4 gekoppeld zijn; uit te zetten in het Level 4-agentscherm of met RR_PHP_WORKERS_DISABLE.
