@@ -159,12 +159,17 @@ class RR_Ajax_Handler {
 
         $slug    = isset($_POST['slug'])    ? sanitize_key($_POST['slug'])             : '';
         $enabled = isset($_POST['enabled']) ? (sanitize_text_field($_POST['enabled']) === '1') : false;
-        $available = ['meta-manager', 'structured-data', 'redirects-checker', 'image-optimizer', 'form-tester'];
+        $available = ['meta-manager', 'structured-data', 'redirects-checker', 'image-optimizer', 'form-tester', 'disk-cleanup'];
         if (!in_array($slug, $available, true)) {
             wp_send_json_error(['message' => __('Onbekende addon.', 'rankrepair')]);
         }
 
         update_option('rr_addon_' . $slug . '_enabled', $enabled ? '1' : '0');
+
+        // Schijfruimte-add-on uit: ook de nachtronde stoppen (bij aanzetten plant hij zichzelf weer in).
+        if ($slug === 'disk-cleanup' && !$enabled) {
+            wp_clear_scheduled_hook('rr_disk_daily_event');
+        }
 
         wp_send_json_success([
             'enabled' => $enabled,

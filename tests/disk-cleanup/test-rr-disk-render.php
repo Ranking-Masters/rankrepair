@@ -19,7 +19,7 @@ function human_time_diff($t) { return '1 uur'; }
 function size_format($b, $d = 0) { return round($b / 1048576, $d) . ' MB'; }
 function esc_attr__($s, $d = null) { return esc_html($s); }
 
-require __DIR__ . '/../../includes/class-rr-disk-cleanup.php';
+require __DIR__ . '/../../addons/disk-cleanup/class-rr-disk-cleanup.php';
 
 $fail = 0;
 function ok($cond, $msg) { global $fail; if (!$cond) { fwrite(STDERR, "FAIL: $msg\n"); $fail++; return; } echo "ok: $msg\n"; }

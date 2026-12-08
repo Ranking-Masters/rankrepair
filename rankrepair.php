@@ -56,13 +56,9 @@ final class RankRepair {
         require_once RR_PLUGIN_DIR . 'includes/class-rr-malware-scan.php';
         require_once RR_PLUGIN_DIR . 'includes/class-rr-agent.php';
         require_once RR_PLUGIN_DIR . 'includes/class-rr-php-workers.php';
-        require_once RR_PLUGIN_DIR . 'includes/class-rr-disk-cleanup.php';
 
         // PHP-workers meten voor Level 4 (registreert een shutdown-functie + cron).
         RR_Php_Workers::boot();
-
-        // Schijfruimte meten + oude backups opruimen (opruimen staat standaard uit).
-        RR_Disk_Cleanup::boot();
 
         // Eigen (gratis) malware-scan: cron-hook + zelfhelende planning.
         add_action( RR_Malware_Scan::CRON_HOOK, [ 'RR_Malware_Scan', 'run_and_store' ] );
@@ -94,6 +90,7 @@ final class RankRepair {
             'image-optimizer'   => RR_PLUGIN_DIR . 'addons/image-optimizer/class-addon-image-optimizer.php',
             'form-tester'       => RR_PLUGIN_DIR . 'addons/form-tester/class-addon-form-tester.php',
             'internal-links'    => RR_PLUGIN_DIR . 'addons/internal-links/class-addon-internal-links.php',
+            'disk-cleanup'      => RR_PLUGIN_DIR . 'addons/disk-cleanup/class-addon-disk-cleanup.php',
         ];
 
         foreach ($addon_files as $slug => $file) {
@@ -117,6 +114,7 @@ final class RankRepair {
             'image-optimizer'   => ['name' => __('Image Optimizer', 'rankrepair'),       'icon' => '🖼️', 'bg' => '#D1FAE5'],
             'form-tester'       => ['name' => __('Formulieren Tester', 'rankrepair'),    'icon' => '📋', 'bg' => '#FEF3C7'],
             'internal-links'    => ['name' => __('Interne Links', 'rankrepair'),        'icon' => '🔗', 'bg' => '#E0F2FE'],
+            'disk-cleanup'      => ['name' => __('Schijfruimte & backups', 'rankrepair'), 'icon' => '💾', 'bg' => '#FEE2E2'],
         ];
     }
 
@@ -225,7 +223,7 @@ final class RankRepair {
         RR_Malware_Scan::unschedule();
         require_once RR_PLUGIN_DIR . 'includes/class-rr-php-workers.php';
         RR_Php_Workers::unschedule();
-        require_once RR_PLUGIN_DIR . 'includes/class-rr-disk-cleanup.php';
+        require_once RR_PLUGIN_DIR . 'addons/disk-cleanup/class-rr-disk-cleanup.php';
         RR_Disk_Cleanup::unschedule();
         flush_rewrite_rules();
     }

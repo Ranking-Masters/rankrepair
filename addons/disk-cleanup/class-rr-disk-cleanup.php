@@ -1,6 +1,7 @@
 <?php
 /**
- * RankRepair — schijfruimte meten en oude backups opruimen.
+ * RankRepair — schijfruimte meten en oude backups opruimen (motor van de add-on
+ * "Schijfruimte & backups", zie class-addon-disk-cleanup.php).
  *
  * Werking:
  *  1. Eén keer per dag (WP-cron) meten we hoeveel ruimte de site gebruikt:
@@ -85,7 +86,7 @@ class RR_Disk_Cleanup {
         return ! self::disabled() && get_option( self::OPT_CLEANUP_ENABLED, '0' ) === '1';
     }
 
-    /** Wordt aangeroepen vanuit RankRepair::load_dependencies(). */
+    /** Wordt aangeroepen door de add-on zodra die geladen is (dus alleen als hij aan staat). */
     public static function boot(): void {
         add_action( self::CRON_HOOK, [ __CLASS__, 'run' ] );
         add_action( 'admin_post_rr_disk_toggle', [ __CLASS__, 'handle_toggle' ] );
@@ -242,7 +243,7 @@ class RR_Disk_Cleanup {
             'Backupbestanden: ' . ( ! empty( $b['count'] )
                 ? sprintf( '%d bestanden, %s (waarvan %s ouder dan %d dagen)', (int) $b['count'], self::human_bytes( (int) $b['bytes'] ), self::human_bytes( (int) ( $b['due_bytes'] ?? 0 ) ), self::MAX_AGE_DAYS )
                 : 'geen gevonden op de bekende plekken' ),
-            'Automatisch opruimen: ' . ( $on ? 'staat aan' : 'staat uit (aan te zetten in WordPress → RankRepair → Level 4 koppeling)' ),
+            'Automatisch opruimen: ' . ( $on ? 'staat aan' : 'staat uit (aan te zetten in WordPress → RankRepair → Schijfruimte & backups)' ),
         ];
         $tables = (array) ( $status['backup_tables'] ?? [] );
         if ( $tables ) {
@@ -488,7 +489,7 @@ class RR_Disk_Cleanup {
     }
 
 
-    // ── Beheer (op de pagina "Level 4 koppeling") ────────────────────────────
+    // ── Beheer (pagina van de add-on) ────────────────────────────────────────
 
     private static function fmt( int $bytes ): string {
         return size_format( $bytes, $bytes >= 1073741824 ? 2 : 1 ) ?: '0 B';
@@ -549,8 +550,10 @@ class RR_Disk_Cleanup {
         return $h;
     }
 
-    public static function render_admin_section(): void {
-        echo '<h2>' . esc_html__( 'Schijfruimte en backups', 'rankrepair' ) . '</h2>';
+    public static function render_admin_section( bool $with_title = true ): void {
+        if ( $with_title ) {
+            echo '<h2>' . esc_html__( 'Schijfruimte en backups', 'rankrepair' ) . '</h2>';
+        }
         if ( self::disabled() ) {
             echo '<p>' . esc_html__( 'Uit via wp-config (RR_DISK_DISABLE).', 'rankrepair' ) . '</p>';
             return;
@@ -665,7 +668,7 @@ class RR_Disk_Cleanup {
         update_option( self::OPT_CLEANUP_ENABLED, $enable ? '1' : '0', false );
         // Aanzetten verwijdert nog niets: dat gebeurt bij de volgende nachtronde
         // of via "Nu opruimen en meten".
-        wp_safe_redirect( admin_url( 'admin.php?page=rankrepair-level4&rr=disk' ) );
+        wp_safe_redirect( admin_url( 'admin.php?page=rankrepair-disk-cleanup' ) );
         exit;
     }
 
@@ -687,7 +690,7 @@ class RR_Disk_Cleanup {
                 self::maybe_alert( $s );
             }
         }
-        wp_safe_redirect( admin_url( 'admin.php?page=rankrepair-level4&rr=disk' ) );
+        wp_safe_redirect( admin_url( 'admin.php?page=rankrepair-disk-cleanup' ) );
         exit;
     }
 
@@ -697,7 +700,7 @@ class RR_Disk_Cleanup {
         }
         check_admin_referer( 'rr_disk_run_now' );
         self::run();
-        wp_safe_redirect( admin_url( 'admin.php?page=rankrepair-level4&rr=disk' ) );
+        wp_safe_redirect( admin_url( 'admin.php?page=rankrepair-disk-cleanup' ) );
         exit;
     }
 

@@ -17,7 +17,7 @@ function get_transient($k) { return false; }
 function set_transient($k, $v, $t) { return true; }
 function delete_transient($k) { return true; }
 
-require __DIR__ . '/../../includes/class-rr-disk-cleanup.php';
+require __DIR__ . '/../../addons/disk-cleanup/class-rr-disk-cleanup.php';
 
 $fail = 0;
 function ok($cond, $msg) {
