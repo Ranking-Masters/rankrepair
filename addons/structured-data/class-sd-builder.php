@@ -590,12 +590,15 @@ class RR_SD_Builder {
             $faqs = array_merge($faqs, $this->extract_faq_from_blocks($blocks));
         }
 
-        // 2. ACF repeater "faqs" met subfields question/answer
+        // 2. Divi: toggle- en accordeon-items met een vraag als titel
+        $faqs = array_merge($faqs, self::extract_faq_from_divi((string) $post->post_content));
+
+        // 3. ACF repeater "faqs" met subfields question/answer (of vraag/antwoord)
         if (function_exists('have_rows') && have_rows('faqs', $post->ID)) {
             while (have_rows('faqs', $post->ID)) {
                 the_row();
-                $q = get_sub_field('question') ?? get_sub_field('vraag');
-                $a = get_sub_field('answer')   ?? get_sub_field('antwoord');
+                $q = get_sub_field('question') ?: get_sub_field('vraag');
+                $a = get_sub_field('answer')   ?: get_sub_field('antwoord');
                 if ($q && $a) {
                     $faqs[] = ['q' => $q, 'a' => $a];
                 }
@@ -617,6 +620,37 @@ class RR_SD_Builder {
                 ];
             }, $faqs),
         ];
+    }
+
+    /**
+     * Haalt vragen en antwoorden uit Divi-modules in de pagina-inhoud:
+     * [et_pb_toggle title="…?"]antwoord[/et_pb_toggle] en hetzelfde voor et_pb_accordion_item.
+     * Alleen items waarvan de titel op een vraagteken eindigt tellen mee: Divi-toggles worden
+     * ook voor andere uitklapteksten gebruikt, en die horen niet in een FAQPage.
+     */
+    public static function extract_faq_from_divi(string $content): array {
+        if (strpos($content, '[et_pb_toggle') === false && strpos($content, '[et_pb_accordion_item') === false) {
+            return [];
+        }
+        $re = '#\[(et_pb_toggle|et_pb_accordion_item)\b([^\]]*)\](.*?)\[/\1\]#s';
+        if (!preg_match_all($re, $content, $matches, PREG_SET_ORDER)) return [];
+
+        $out = [];
+        foreach ($matches as $m) {
+            if (!preg_match('#\btitle="([^"]*)"#', $m[2], $t)) continue;
+            $q = self::plain_text($t[1]);
+            if ($q === '' || substr($q, -1) !== '?') continue;
+            $a = self::plain_text(preg_replace('#\[/?[a-z0-9_]+[^\]]*\]#i', ' ', $m[3]));
+            if ($a === '') continue;
+            $out[] = ['q' => $q, 'a' => $a];
+        }
+        return $out;
+    }
+
+    /** HTML, entiteiten en overtollige witruimte weg (Divi zet bv. &#8217; en <p> in de inhoud). */
+    private static function plain_text(string $s): string {
+        $s = html_entity_decode(strip_tags($s), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        return trim(preg_replace('/\s+/u', ' ', $s));
     }
 
     private function extract_faq_from_blocks(array $blocks): array {
