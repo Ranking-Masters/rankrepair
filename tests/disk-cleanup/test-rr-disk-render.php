@@ -18,6 +18,7 @@ function wp_nonce_field($a) { echo '<input type="hidden" name="_wpnonce" value="
 function human_time_diff($t) { return '1 uur'; }
 function size_format($b, $d = 0) { return round($b / 1048576, $d) . ' MB'; }
 function esc_attr__($s, $d = null) { return esc_html($s); }
+function date_i18n($f, $t) { return gmdate('j-n-Y', $t); }
 
 require __DIR__ . '/../../addons/disk-cleanup/class-rr-disk-cleanup.php';
 
@@ -36,14 +37,19 @@ $GLOBALS['__opts']['rr_disk_status'] = [
     'measured_at' => gmdate('c'), 'files_bytes' => 2e9, 'files_partial' => true, 'db_bytes' => 5e8, 'total_bytes' => 2.5e9,
     'backups' => ['count' => 2, 'bytes' => 3e8, 'due_count' => 1, 'due_bytes' => 2e8, 'items' => [
         ['path' => 'wp-content/updraft/backup_<x>-db.gz', 'rule' => 'updraftplus', 'bytes' => 2e8, 'age_days' => 30, 'due' => true],
-        ['path' => 'wp-content/updraft/backup_y-db.gz', 'rule' => 'updraftplus', 'bytes' => 1e8, 'age_days' => 2, 'due' => false],
+        ['path' => 'wp-content/updraft/backup_y-db.gz', 'rule' => 'updraftplus', 'bytes' => 1e8, 'age_days' => 2, 'due' => false, 'due_at' => gmmktime(0, 0, 1, 12, 22, 2026)],
+        ['path' => 'wp-content/updraft/backup_z-db.gz', 'rule' => 'updraftplus', 'bytes' => 1e8, 'age_days' => 1, 'due' => false],
     ]],
     'backup_tables' => [['name' => 'wp_postmeta_backup', 'bytes' => 4e8]],
 ];
 $GLOBALS['__opts']['rr_disk_last_cleanup'] = ['at' => gmdate('c'), 'count' => 3, 'bytes' => 1e9];
+$GLOBALS['__opts']['rr_disk_cleanup_since'] = gmmktime(12, 0, 0, 12, 8, 2026);
 ob_start(); RR_Disk_Cleanup::render_admin_section(); $h = ob_get_clean();
 ok(strpos($h, 'Opruimen uitzetten') !== false, 'aan: knop "uitzetten"');
 ok(strpos($h, 'gaat weg') !== false && strpos($h, 'blijft (te nieuw)') !== false, 'aan: status per bestand');
+ok(strpos($h, 'blijft tot 22-12-2026') !== false, 'aan: datum waarop een backup weg mag');
+ok(strpos($h, 'Aan sinds 8-12-2026') !== false && strpos($h, '14 dagen daarna') !== false, 'aan: sinds wanneer + 14 dagen-uitleg');
+ok(strpos($h, 'gaan weg bij de volgende ronde') !== false, 'aan: samenvatting backups');
 ok(strpos($h, 'minstens') !== false, 'afgebroken telling gemeld');
 ok(strpos($h, 'wp_postmeta_backup') !== false, 'backuptabel getoond');
 ok(strpos($h, '<x>') === false && strpos($h, '&lt;x&gt;') !== false, 'paden ge-escaped');

@@ -12,7 +12,11 @@
  *     WordPress-map (UpdraftPlus, All-in-One WP Migration, Duplicator, WPvivid,
  *     BackWPup, losse sql-dumps, claude-backups). Alles daarbuiten raken we niet aan.
  *  3. Opruimen staat standaard UIT. Dan tonen we alleen wat er weg zou gaan
- *     (proefrun). Staat het aan, dan verwijderen we wat ouder is dan 14 dagen.
+ *     (proefrun). Staat het aan, dan verwijderen we een backup pas 14 dagen na het
+ *     LAATSTE van: de datum van het bestand, de eerste keer dat wij hem zagen, en het
+ *     moment dat opruimen aan ging. Zo gaat er nooit iets weg dat we net pas kennen
+ *     (bv. een teruggezette backup met een oude datum), en heb je na het aanzetten
+ *     altijd 14 dagen om iets veilig te stellen.
  *
  * Wat we nooit doen:
  *  - backups van de host aanraken (Kinsta, Hostinger e.d.): die staan op een plek
@@ -38,6 +42,8 @@ class RR_Disk_Cleanup {
     const OPT_LAST_CLEANUP    = 'rr_disk_last_cleanup';    // laatste opruimronde
     const OPT_QUOTA_GB        = 'rr_disk_quota_gb';        // grootte van het pakket in GB ('' = onbekend, geen mail)
     const OPT_ALERTED_AT      = 'rr_disk_alerted_at';      // wanneer de 50%-mail ging (leeg = nog niet)
+    const OPT_SEEN            = 'rr_disk_seen';            // [pad => eerste keer gezien (timestamp)]
+    const OPT_CLEANUP_SINCE   = 'rr_disk_cleanup_since';   // wanneer opruimen aan ging (timestamp)
 
     const ALERT_PCT      = 50;     // bij dit percentage van het pakket een mail
     const REARM_PCT      = 45;     // pas hieronder mag er later weer een mail komen
@@ -48,6 +54,7 @@ class RR_Disk_Cleanup {
     const WALK_BUDGET    = 20;     // seconden voor het tellen van de WordPress-map
     const MAX_ITEMS      = 25;     // zoveel bestanden tonen/versturen
     const MAX_DELETES    = 500;    // veiligheidsgrens per ronde
+    const MAX_SEEN       = 2000;   // zoveel backups onthouden we
 
     /**
      * Bekende backupplekken, relatief aan de WordPress-map, met '/' als scheiding.
@@ -129,9 +136,13 @@ class RR_Disk_Cleanup {
     /**
      * Uit een lijst gevonden bestanden de backups halen.
      * $files: [ ['path' => rel, 'bytes' => int, 'mtime' => int, 'link' => bool], ... ]
-     * Geeft alle backups terug met 'rule', 'age_days' en 'due' (oud genoeg om weg te mogen).
+     * $seen:  [ pad => eerste keer gezien ] of null (dan telt alleen de bestandsdatum).
+     *         Een backup die niet in $seen staat, zien we nu voor het eerst.
+     * $not_before: de klok begint nooit vóór dit moment (bv. wanneer opruimen aan ging).
+     * Geeft alle backups terug met 'rule', 'age_days' (volgens bestandsdatum), 'due' (mag weg)
+     * en 'due_at' (vanaf wanneer hij weg mag).
      */
-    public static function classify( array $files, int $now, int $max_age_days = self::MAX_AGE_DAYS ): array {
+    public static function classify( array $files, int $now, int $max_age_days = self::MAX_AGE_DAYS, ?array $seen = null, int $not_before = 0 ): array {
         $out = [];
         foreach ( $files as $f ) {
             if ( ! empty( $f['link'] ) || ! isset( $f['path'] ) ) {
@@ -143,17 +154,41 @@ class RR_Disk_Cleanup {
             }
             $mtime = (int) ( $f['mtime'] ?? 0 );
             $age   = $mtime > 0 ? (int) floor( ( $now - $mtime ) / 86400 ) : 0;
+            $start = $mtime;
+            if ( $seen !== null ) {
+                $start = max( $start, (int) ( $seen[ (string) $f['path'] ] ?? $now ) );
+            }
+            $start = max( $start, $not_before );
             $out[] = [
                 'path'     => (string) $f['path'],
                 'bytes'    => (int) ( $f['bytes'] ?? 0 ),
                 'rule'     => $rule,
                 'age_days' => max( 0, $age ),
-                'due'      => $mtime > 0 && $now - $mtime > $max_age_days * 86400,
+                'due'      => $mtime > 0 && $now - $start > $max_age_days * 86400,
+                'due_at'   => $mtime > 0 ? $start + $max_age_days * 86400 + 1 : 0,
             ];
         }
         usort( $out, static function ( $a, $b ) {
             return $b['bytes'] <=> $a['bytes'];
         } );
+        return $out;
+    }
+
+    /**
+     * Bijwerken wanneer we elke backup voor het eerst zagen. Nieuwe paden krijgen $now,
+     * bekende houden hun datum, paden die er niet meer zijn vallen weg. Bij meer dan
+     * $cap backups onthouden we de nieuwste (de oudste waren toch al het langst bekend).
+     */
+    public static function update_seen( array $seen, array $paths, int $now, int $cap = self::MAX_SEEN ): array {
+        $out = [];
+        foreach ( $paths as $p ) {
+            $p         = (string) $p;
+            $out[ $p ] = isset( $seen[ $p ] ) ? (int) $seen[ $p ] : $now;
+        }
+        if ( count( $out ) > $cap ) {
+            arsort( $out );
+            $out = array_slice( $out, 0, $cap, true );
+        }
         return $out;
     }
 
@@ -241,7 +276,7 @@ class RR_Disk_Cleanup {
             'WordPress-bestanden: ' . self::human_bytes( (int) ( $status['files_bytes'] ?? 0 ) ) . ( ! empty( $status['files_partial'] ) ? ' (minstens)' : '' ),
             'Database: ' . self::human_bytes( (int) ( $status['db_bytes'] ?? 0 ) ),
             'Backupbestanden: ' . ( ! empty( $b['count'] )
-                ? sprintf( '%d bestanden, %s (waarvan %s ouder dan %d dagen)', (int) $b['count'], self::human_bytes( (int) $b['bytes'] ), self::human_bytes( (int) ( $b['due_bytes'] ?? 0 ) ), self::MAX_AGE_DAYS )
+                ? sprintf( '%d bestanden, %s (waarvan %s mag weg)', (int) $b['count'], self::human_bytes( (int) $b['bytes'] ), self::human_bytes( (int) ( $b['due_bytes'] ?? 0 ) ) )
                 : 'geen gevonden op de bekende plekken' ),
             'Automatisch opruimen: ' . ( $on ? 'staat aan' : 'staat uit (aan te zetten in WordPress → RankRepair → Schijfruimte & backups)' ),
         ];
@@ -379,9 +414,37 @@ class RR_Disk_Cleanup {
         }
     }
 
+    /** Wanneer opruimen aan ging. Ontbreekt dat (bv. aangezet via WP-CLI), dan is het nu. */
+    public static function cleanup_since(): int {
+        $since = (int) get_option( self::OPT_CLEANUP_SINCE, 0 );
+        if ( $since <= 0 ) {
+            $since = time();
+            update_option( self::OPT_CLEANUP_SINCE, $since, false );
+        }
+        return $since;
+    }
+
+    /**
+     * Backups zoeken, onthouden wanneer we ze voor het eerst zagen en indelen.
+     * Opruimen aan: de klok start pas bij het aanzetten. Opruimen uit (proefrun): we tonen
+     * wat weg zou gaan op basis van bestandsdatum en eerste keer gezien.
+     */
+    private static function find_backups( int $now ): array {
+        $files = self::scan_files();
+        $paths = [];
+        foreach ( $files as $f ) {
+            if ( empty( $f['link'] ) && self::match_rule( (string) $f['path'] ) !== null ) {
+                $paths[] = (string) $f['path'];
+            }
+        }
+        $seen = self::update_seen( (array) get_option( self::OPT_SEEN, [] ), $paths, $now );
+        update_option( self::OPT_SEEN, $seen, false );
+        return self::classify( $files, $now, self::MAX_AGE_DAYS, $seen, self::cleanup_enabled() ? self::cleanup_since() : 0 );
+    }
+
     public static function measure(): array {
         $now     = time();
-        $backups = self::classify( self::scan_files(), $now );
+        $backups = self::find_backups( $now );
         $files   = self::measure_files();
         $db      = self::measure_db();
         $last    = (array) get_option( self::OPT_LAST_CLEANUP, [] );
@@ -445,7 +508,7 @@ class RR_Disk_Cleanup {
         $now     = time();
         $deleted = [];
         $bytes   = 0;
-        foreach ( self::classify( self::scan_files(), $now ) as $b ) {
+        foreach ( self::find_backups( $now ) as $b ) {
             if ( empty( $b['due'] ) || count( $deleted ) >= self::MAX_DELETES ) {
                 continue;
             }
@@ -569,7 +632,10 @@ class RR_Disk_Cleanup {
 
         echo '<table class="form-table"><tbody>';
         echo '<tr><th>' . esc_html__( 'Automatisch opruimen', 'rankrepair' ) . '</th><td>' . ( $on
-            ? '<span style="color:#1a7f37">●</span> ' . esc_html__( 'Aan', 'rankrepair' )
+            ? '<span style="color:#1a7f37">●</span> ' . esc_html( sprintf(
+                __( 'Aan sinds %1$s — backups gaan op z\'n vroegst %2$d dagen daarna weg', 'rankrepair' ),
+                date_i18n( 'j F Y', self::cleanup_since() ), self::MAX_AGE_DAYS
+            ) )
             : '<span style="color:#666">●</span> ' . esc_html__( 'Uit (proefrun: er wordt niets verwijderd)', 'rankrepair' ) ) . '</td></tr>';
         if ( ! empty( $s['measured_at'] ) ) {
             echo '<tr><th>' . esc_html__( 'Laatste meting', 'rankrepair' ) . '</th><td>' . esc_html( human_time_diff( strtotime( $s['measured_at'] ) ) . ' ' . __( 'geleden', 'rankrepair' ) ) . '</td></tr>';
@@ -592,9 +658,9 @@ class RR_Disk_Cleanup {
             echo '</td></tr>';
             $b = (array) ( $s['backups'] ?? [] );
             echo '<tr><th>' . esc_html__( 'Backupbestanden', 'rankrepair' ) . '</th><td>' . esc_html( sprintf(
-                __( '%1$d bestanden, %2$s — waarvan %3$d ouder dan %4$d dagen (%5$s)', 'rankrepair' ),
+                __( '%1$d bestanden, %2$s — waarvan %3$d %4$s (%5$s)', 'rankrepair' ),
                 (int) ( $b['count'] ?? 0 ), self::fmt( (int) ( $b['bytes'] ?? 0 ) ),
-                (int) ( $b['due_count'] ?? 0 ), self::MAX_AGE_DAYS, self::fmt( (int) ( $b['due_bytes'] ?? 0 ) )
+                (int) ( $b['due_count'] ?? 0 ), $on ? __( 'gaan weg bij de volgende ronde', 'rankrepair' ) : __( 'weg zouden gaan als opruimen aan stond', 'rankrepair' ), self::fmt( (int) ( $b['due_bytes'] ?? 0 ) )
             ) ) . '</td></tr>';
         } else {
             echo '<tr><th>' . esc_html__( 'Laatste meting', 'rankrepair' ) . '</th><td>' . esc_html__( 'nog niet', 'rankrepair' ) . '</td></tr>';
@@ -631,7 +697,11 @@ class RR_Disk_Cleanup {
             foreach ( $items as $it ) {
                 $due = ! empty( $it['due'] );
                 echo '<tr><td><code>' . esc_html( (string) $it['path'] ) . '</code></td><td>' . esc_html( (string) $it['rule'] ) . '</td><td>' . esc_html( self::fmt( (int) $it['bytes'] ) ) . '</td><td>' . esc_html( sprintf( __( '%d dagen', 'rankrepair' ), (int) $it['age_days'] ) ) . '</td><td>'
-                    . ( $due ? esc_html( $on ? __( 'gaat weg', 'rankrepair' ) : __( 'zou weg gaan', 'rankrepair' ) ) : esc_html__( 'blijft (te nieuw)', 'rankrepair' ) ) . '</td></tr>';
+                    . ( $due
+                        ? esc_html( $on ? __( 'gaat weg', 'rankrepair' ) : __( 'zou weg gaan', 'rankrepair' ) )
+                        : ( ! empty( $it['due_at'] )
+                            ? esc_html( sprintf( __( 'blijft tot %s', 'rankrepair' ), date_i18n( 'j F', (int) $it['due_at'] ) ) )
+                            : esc_html__( 'blijft (te nieuw)', 'rankrepair' ) ) ) . '</td></tr>';
             }
             echo '</tbody></table>';
         }
@@ -666,6 +736,12 @@ class RR_Disk_Cleanup {
         check_admin_referer( 'rr_disk_toggle' );
         $enable = isset( $_POST['enable'] ) && $_POST['enable'] === '1';
         update_option( self::OPT_CLEANUP_ENABLED, $enable ? '1' : '0', false );
+        // De klok voor het verwijderen start bij het aanzetten: de eerste 14 dagen gaat er niets weg.
+        if ( $enable ) {
+            update_option( self::OPT_CLEANUP_SINCE, time(), false );
+        } else {
+            delete_option( self::OPT_CLEANUP_SINCE );
+        }
         // Aanzetten verwijdert nog niets: dat gebeurt bij de volgende nachtronde
         // of via "Nu opruimen en meten".
         wp_safe_redirect( admin_url( 'admin.php?page=rankrepair-disk-cleanup' ) );
@@ -707,7 +783,7 @@ class RR_Disk_Cleanup {
     /** Bij verwijderen van de plugin. */
     public static function uninstall(): void {
         self::unschedule();
-        foreach ( [ self::OPT_CLEANUP_ENABLED, self::OPT_STATUS, self::OPT_LAST_CLEANUP, self::OPT_QUOTA_GB, self::OPT_ALERTED_AT ] as $o ) {
+        foreach ( [ self::OPT_CLEANUP_ENABLED, self::OPT_STATUS, self::OPT_LAST_CLEANUP, self::OPT_QUOTA_GB, self::OPT_ALERTED_AT, self::OPT_SEEN, self::OPT_CLEANUP_SINCE ] as $o ) {
             delete_option( $o );
         }
         delete_transient( 'rr_disk_running' );

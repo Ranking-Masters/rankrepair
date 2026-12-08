@@ -124,16 +124,59 @@ $due = array_column(array_filter($cls, fn($b) => $b['due']), 'path');
 sort($due);
 ok($due === ['claude-backups/volledig/sub/a.sql', 'wp-content/dump-2025.sql.gz', 'wp-content/updraft/backup_old-db.gz', 'wp-content/uploads/backwpup-abc-backups/b.zip'], 'proefrun toont precies de 4 oude backups');
 
-// Aan: alleen de oude backups weg.
+// Net aangezet: de eerste 14 dagen gaat er niets weg, ook geen oude backups.
 $GLOBALS['__opts']['rr_disk_cleanup_enabled'] = '1';
 $r = RR_Disk_Cleanup::cleanup();
-ok($r['count'] === 4, 'aan: 4 verwijderd');
+ok($r['count'] === 0 && file_exists($old_up) && file_exists($claude), 'net aangezet: niets verwijderd');
+ok(abs((int) $GLOBALS['__opts']['rr_disk_cleanup_since'] - time()) < 5, 'aanzet-moment vastgelegd (ook zonder knop, bv. WP-CLI)');
+ok(count($GLOBALS['__opts']['rr_disk_seen'] ?? []) === 5, 'de 5 backups zijn onthouden (geen gewone bestanden, geen symlink)');
+
+// 15 dagen later (aanzetten en eerste keer gezien liggen 15 dagen terug): alleen de oude backups weg.
+$GLOBALS['__opts']['rr_disk_cleanup_since'] = time() - 15 * 86400;
+foreach ($GLOBALS['__opts']['rr_disk_seen'] as $k => $v) $GLOBALS['__opts']['rr_disk_seen'][$k] = time() - 15 * 86400;
+// Een teruggezette backup met een oude datum die we nu pas zien: blijft.
+$restored = mk('wp-content/updraft/backup_restored-db.gz', 90, 1000);
+$r = RR_Disk_Cleanup::cleanup();
+ok($r['count'] === 4, 'na 15 dagen: 4 verwijderd');
+ok(file_exists($restored), 'net opgedoken backup met oude datum blijft (eerste keer gezien = nu)');
+
 ok(!file_exists($old_up) && !file_exists($loose) && !file_exists($claude) && !file_exists($bwp), 'oude backups weg');
 ok(file_exists($new_up), 'nieuwe backup blijft');
 ok(file_exists($up_index) && file_exists($photo) && file_exists($dumps) && file_exists($config), 'gewone bestanden blijven');
 ok(file_exists($outside), 'bestand achter symlink blijft');
 ok(!is_dir(ABSPATH . 'claude-backups'), 'lege claude-backups-map opgeruimd');
 ok(($GLOBALS['__opts']['rr_disk_last_cleanup']['count'] ?? 0) === 4, 'laatste ronde bewaard');
+
+// Volgende ronde: verwijderde backups vallen uit het geheugen, de teruggezette houdt zijn datum.
+$seen_before = $GLOBALS['__opts']['rr_disk_seen']['wp-content/updraft/backup_restored-db.gz'];
+RR_Disk_Cleanup::cleanup();
+ok(!isset($GLOBALS['__opts']['rr_disk_seen']['wp-content/updraft/backup_old-db.gz']), 'verwijderde backup niet meer onthouden');
+ok($GLOBALS['__opts']['rr_disk_seen']['wp-content/updraft/backup_restored-db.gz'] === $seen_before, 'bekende backup houdt zijn eerste-keer-gezien');
+ok(file_exists($restored), 'teruggezette backup nog steeds niet weg');
+
+// ---------------------------------------------------------------------------
+// Eerste keer gezien en aanzet-moment (pure logica)
+// ---------------------------------------------------------------------------
+$now = 1765000000; $D = 86400;
+$f = [['path' => 'wp-content/updraft/backup_a-db.gz', 'bytes' => 1, 'mtime' => $now - 60 * $D]];
+$c = RR_Disk_Cleanup::classify($f, $now);
+ok($c[0]['due'] === true, 'zonder bijhouden: 60 dagen oud = weg');
+$c = RR_Disk_Cleanup::classify($f, $now, 14, []);
+ok($c[0]['due'] === false && $c[0]['due_at'] === $now + 14 * $D + 1, 'nieuw gezien: blijft, mag weg over 14 dagen');
+ok($c[0]['age_days'] === 60, 'leeftijd blijft de bestandsdatum');
+$c = RR_Disk_Cleanup::classify($f, $now, 14, ['wp-content/updraft/backup_a-db.gz' => $now - 20 * $D]);
+ok($c[0]['due'] === true, '20 dagen geleden gezien: weg');
+$c = RR_Disk_Cleanup::classify($f, $now, 14, ['wp-content/updraft/backup_a-db.gz' => $now - 20 * $D], $now - 3 * $D);
+ok($c[0]['due'] === false && $c[0]['due_at'] === $now + 11 * $D + 1, '3 dagen geleden aangezet: nog 11 dagen');
+$c = RR_Disk_Cleanup::classify([['path' => 'wp-content/updraft/backup_b-db.gz', 'bytes' => 1, 'mtime' => $now - 2 * $D]], $now, 14, ['wp-content/updraft/backup_b-db.gz' => $now - 30 * $D]);
+ok($c[0]['due'] === false, 'bestand zelf pas 2 dagen oud: blijft, ook al kennen we het pad langer');
+$c = RR_Disk_Cleanup::classify($f, $now, 14, ['wp-content/updraft/backup_a-db.gz' => $now - 14 * $D]);
+ok($c[0]['due'] === false, 'precies 14 dagen: nog niet');
+
+$s = RR_Disk_Cleanup::update_seen(['a' => 100, 'weg' => 50], ['a', 'b'], 999);
+ok($s === ['a' => 100, 'b' => 999], 'update_seen: bekend houdt datum, nieuw krijgt nu, weg valt eruit');
+$s = RR_Disk_Cleanup::update_seen(['a' => 1, 'b' => 2, 'c' => 3], ['a', 'b', 'c'], 999, 2);
+ok(count($s) === 2 && isset($s['b'], $s['c']), 'update_seen: boven het maximum blijven de nieuwste');
 
 // ---------------------------------------------------------------------------
 // Mail bij 50% van het pakket
