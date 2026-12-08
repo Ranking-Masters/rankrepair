@@ -531,12 +531,9 @@ class RR_Disk_Cleanup {
             $pct( $sp['site'] ), $pct( $sp['backups'] )
         ) . ( $sp['free'] !== null ? ', ' . sprintf( __( 'vrij %s', 'rankrepair' ), $pct( $sp['free'] ) ) : '' );
 
-        $h  = '<div role="img" aria-label="' . esc_attr( $label ) . '" style="position:relative;display:flex;max-width:520px;height:16px;background:' . $c_free . ';border-radius:4px;overflow:hidden;margin:8px 0 6px">';
+        $h  = '<div role="img" aria-label="' . esc_attr( $label ) . '" style="display:flex;max-width:520px;height:16px;background:' . $c_free . ';border-radius:4px;overflow:hidden;margin:8px 0 6px">';
         $h .= '<div style="width:' . esc_attr( (string) $sp['site'] ) . '%;background:' . $c_site . '"></div>';
         $h .= '<div style="width:' . esc_attr( (string) $sp['backups'] ) . '%;background:' . $c_bak . '"></div>';
-        if ( $sp['free'] !== null ) {
-            $h .= '<div title="' . esc_attr( sprintf( __( 'mailgrens %d%%', 'rankrepair' ), self::ALERT_PCT ) ) . '" style="position:absolute;left:' . (int) self::ALERT_PCT . '%;top:0;width:2px;height:16px;background:#1d2327"></div>';
-        }
         $h .= '</div>';
 
         $dot = fn( $c ) => '<span aria-hidden="true" style="display:inline-block;width:10px;height:10px;border-radius:2px;background:' . $c . ';margin-right:5px;vertical-align:-1px"></span>';
@@ -545,7 +542,6 @@ class RR_Disk_Cleanup {
         $h  .= '<span>' . $dot( $c_bak ) . esc_html( sprintf( __( 'Backups %1$s (%2$s)', 'rankrepair' ), self::fmt( $sp['backup_bytes'] ), $pct( $sp['backups'] ) ) ) . '</span>';
         if ( $sp['free'] !== null ) {
             $h .= '<span>' . $dot( $c_free ) . esc_html( sprintf( __( 'Vrij %1$s (%2$s)', 'rankrepair' ), self::fmt( (int) $sp['free_bytes'] ), $pct( $sp['free'] ) ) ) . '</span>';
-            $h .= '<span><span aria-hidden="true" style="display:inline-block;width:2px;height:10px;background:#1d2327;margin-right:5px;vertical-align:-1px"></span>' . esc_html( sprintf( __( 'mailgrens %d%%', 'rankrepair' ), self::ALERT_PCT ) ) . '</span>';
         } else {
             $h .= '<span style="color:#646970">' . esc_html__( 'Vul het pakket in om de vrije ruimte te zien.', 'rankrepair' ) . '</span>';
         }
