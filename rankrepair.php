@@ -90,6 +90,7 @@ final class RankRepair {
             'image-optimizer'   => RR_PLUGIN_DIR . 'addons/image-optimizer/class-addon-image-optimizer.php',
             'form-tester'       => RR_PLUGIN_DIR . 'addons/form-tester/class-addon-form-tester.php',
             'internal-links'    => RR_PLUGIN_DIR . 'addons/internal-links/class-addon-internal-links.php',
+            'disk-cleanup'      => RR_PLUGIN_DIR . 'addons/disk-cleanup/class-addon-disk-cleanup.php',
         ];
 
         foreach ($addon_files as $slug => $file) {
@@ -113,6 +114,7 @@ final class RankRepair {
             'image-optimizer'   => ['name' => __('Image Optimizer', 'rankrepair'),       'icon' => '🖼️', 'bg' => '#D1FAE5'],
             'form-tester'       => ['name' => __('Formulieren Tester', 'rankrepair'),    'icon' => '📋', 'bg' => '#FEF3C7'],
             'internal-links'    => ['name' => __('Interne Links', 'rankrepair'),        'icon' => '🔗', 'bg' => '#E0F2FE'],
+            'disk-cleanup'      => ['name' => __('Schijfruimte & backups', 'rankrepair'), 'icon' => '💾', 'bg' => '#FEE2E2'],
         ];
     }
 
@@ -221,6 +223,8 @@ final class RankRepair {
         RR_Malware_Scan::unschedule();
         require_once RR_PLUGIN_DIR . 'includes/class-rr-php-workers.php';
         RR_Php_Workers::unschedule();
+        require_once RR_PLUGIN_DIR . 'addons/disk-cleanup/class-rr-disk-cleanup.php';
+        RR_Disk_Cleanup::unschedule();
         flush_rewrite_rules();
     }
 

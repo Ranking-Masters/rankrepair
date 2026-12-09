@@ -77,6 +77,10 @@ wp_clear_scheduled_hook('rr_malware_scan_event');
 require_once __DIR__ . '/includes/class-rr-php-workers.php';
 RR_Php_Workers::uninstall();
 
+// Schijfruimte/backups: cron + opties weg (bestanden op de server blijven).
+require_once __DIR__ . '/addons/disk-cleanup/class-rr-disk-cleanup.php';
+RR_Disk_Cleanup::uninstall();
+
 // Drop custom tables
 $tables = [
     $wpdb->prefix . 'rr_pagespeed_results',
