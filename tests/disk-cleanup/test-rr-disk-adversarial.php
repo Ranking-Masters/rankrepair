@@ -117,8 +117,12 @@ $GLOBALS['__opts']['rr_disk_seen'] = [RR_Disk_Cleanup::seen_key('wp-content/updr
 $GLOBALS['__opts']['rr_disk_last_cleanup_run'] = time() - 10 * $D;
 $r = RR_Disk_Cleanup::cleanup();
 ok($r['count'] === 0 && ($r['skipped'] ?? '') === 'clock' && file_exists("$tmp/wp-content/updraft/backup_2026-01-01-db.gz"), 'klok: lang stil geweest = deze ronde niets weg');
+ok(abs((int) $GLOBALS['__opts']['rr_disk_cleanup_since'] - time()) < 5, 'klok: de 14 dagen beginnen opnieuw');
 $r = RR_Disk_Cleanup::cleanup();
-ok($r['count'] === 1, 'klok: de ronde daarna gaat weer gewoon');
+ok($r['count'] === 0 && empty($r['skipped']) && file_exists("$tmp/wp-content/updraft/backup_2026-01-01-db.gz"), 'klok blijft verzet: ronde daarna ook niets weg (nieuwe 14 dagen)');
+$GLOBALS['__opts']['rr_disk_cleanup_since'] = time() - 15 * $D;
+$r = RR_Disk_Cleanup::cleanup();
+ok($r['count'] === 1, 'klok: na de nieuwe 14 dagen gaat het weer gewoon');
 
 // Multisite: een subsite doet niets.
 function is_multisite() { return $GLOBALS['__ms'] ?? false; }

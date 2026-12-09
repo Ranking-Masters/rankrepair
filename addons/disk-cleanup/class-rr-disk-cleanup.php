@@ -97,7 +97,12 @@ class RR_Disk_Cleanup {
      * opruimen, anders kan een beheerder van een subsite backups van het hele netwerk wissen.
      */
     public static function site_allowed(): bool {
-        return ! ( function_exists( 'is_multisite' ) && is_multisite() && function_exists( 'is_main_site' ) && ! is_main_site() );
+        if ( ! function_exists( 'is_multisite' ) || ! is_multisite() ) {
+            return true;
+        }
+        $main_site    = function_exists( 'is_main_site' ) ? is_main_site() : false;
+        $main_network = function_exists( 'is_main_network' ) ? is_main_network() : true;
+        return $main_site && $main_network;
     }
 
     /** Recht om de instellingen te wijzigen (op multisite: netwerkbeheerder). */
@@ -556,6 +561,9 @@ class RR_Disk_Cleanup {
         $prev = (int) get_option( self::OPT_LAST_RUN, 0 );
         update_option( self::OPT_LAST_RUN, $now, false );
         if ( ! self::clock_ok( $prev, $now ) ) {
+            // De 14 dagen beginnen opnieuw: blijft de klok verzet, dan gaat er ook de ronde
+            // daarna niet ineens alles weg.
+            update_option( self::OPT_CLEANUP_SINCE, $now, false );
             self::find_backups( $now ); // wel bijhouden wat we zien
             $result = [ 'at' => gmdate( 'c', $now ), 'count' => 0, 'bytes' => 0, 'items' => [], 'skipped' => 'clock' ];
             update_option( self::OPT_LAST_CLEANUP, $result, false );
@@ -745,7 +753,7 @@ class RR_Disk_Cleanup {
                 __( '%1$s geleden — %2$d bestanden, %3$s', 'rankrepair' ),
                 human_time_diff( strtotime( $last['at'] ) ), (int) $last['count'], self::fmt( (int) $last['bytes'] )
             ) ) . ( ( $last['skipped'] ?? '' ) === 'clock'
-                ? '<div class="description">' . esc_html__( 'Overgeslagen: de vorige ronde was langer dan 3 dagen geleden (of de serverklok liep terug). Voor de zekerheid is er niets verwijderd; de volgende ronde gaat weer gewoon.', 'rankrepair' ) . '</div>'
+                ? '<div class="description">' . esc_html__( 'Overgeslagen: de vorige ronde was langer dan 3 dagen geleden (of de serverklok liep terug). Voor de zekerheid is er niets verwijderd en beginnen de 14 dagen opnieuw.', 'rankrepair' ) . '</div>'
                 : '' ) . '</td></tr>';
         }
         echo '</tbody></table>';
