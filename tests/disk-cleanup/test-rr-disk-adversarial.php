@@ -63,6 +63,9 @@ $blijf = [
     'datum in toekomst'    => mk("$tmp/toekomst.sql", -30),
     'claude-backups-lijkend' => mk("$tmp/wp-content/uploads/claude-backups/x.sql", 900),
     'claudebackups zonder streep' => mk("$tmp/claudebackups/x.sql", 900),
+    'claude-backups .htaccess' => mk("$tmp/claude-backups/.htaccess", 900),
+    'claude-backups index.php' => mk("$tmp/wp-content/claude-backups/index.php", 900),
+    'claude-backups sub index' => mk("$tmp/claude-backups/a/index.html", 900),
 ];
 // mtime 0 (onbekend): nooit weg.
 $nul = mk("$tmp/nuldatum.sql", 0); touch($nul, 0);
@@ -85,7 +88,7 @@ mk("$out/leeg/.keep", 900); unlink("$out/leeg/.keep"); // lege map buiten
 $GLOBALS['__opts']['rr_disk_cleanup_enabled'] = '1';
 $GLOBALS['__opts']['rr_disk_cleanup_since']   = time() - 15 * $D;
 $seen = [];
-foreach (RR_Disk_Cleanup::scan_files() as $f) $seen[$f['path']] = time() - 900 * $D;
+foreach (RR_Disk_Cleanup::scan_files() as $f) $seen[RR_Disk_Cleanup::seen_key($f['path'], (int) $f['mtime'])] = time() - 900 * $D;
 $GLOBALS['__opts']['rr_disk_seen'] = $seen;
 
 $r = RR_Disk_Cleanup::cleanup();
@@ -98,11 +101,33 @@ ok(file_exists($buiten_bestand), 'buiten: bestand achter symlink blijft');
 ok(file_exists($buiten_map), 'buiten: bestand in gelinkte map blijft');
 ok(is_dir("$out/leeg"), 'buiten: lege map achter symlink blijft');
 ok(is_link("$tmp/claude-backups/link-map") && is_link("$tmp/link-naar-buiten.sql"), 'de symlinks zelf blijven ook staan');
-ok(is_dir("$tmp/claude-backups"), 'claude-backups niet weg zolang er nog iets (een link) in staat');
+ok(is_dir("$tmp/claude-backups") && is_dir("$tmp/claude-backups/a"), 'claude-backups-mappen met een beveiligingsbestand blijven');
 
 foreach ($r['items'] as $it) {
     ok(RR_Disk_Cleanup::match_rule($it['path']) !== null && strpos($it['path'], '..') === false, 'verwijderd pad past op een regel: ' . $it['path']);
 }
+
+// Teruggezette backup met dezelfde naam én oude datum, na een verwijdering: niet meteen weg.
+mk("$tmp/wp-content/updraft/backup_2026-01-01-db.gz", 70);
+$r = RR_Disk_Cleanup::cleanup();
+ok($r['count'] === 0 && file_exists("$tmp/wp-content/updraft/backup_2026-01-01-db.gz"), 'zelfde naam opnieuw neergezet (andere datum): begint opnieuw, niet weg');
+
+// Klok: vorige ronde 10 dagen geleden (site stil / klok verzet): deze ronde niets weg.
+$GLOBALS['__opts']['rr_disk_seen'] = [RR_Disk_Cleanup::seen_key('wp-content/updraft/backup_2026-01-01-db.gz', filemtime("$tmp/wp-content/updraft/backup_2026-01-01-db.gz")) => time() - 900 * $D];
+$GLOBALS['__opts']['rr_disk_last_cleanup_run'] = time() - 10 * $D;
+$r = RR_Disk_Cleanup::cleanup();
+ok($r['count'] === 0 && ($r['skipped'] ?? '') === 'clock' && file_exists("$tmp/wp-content/updraft/backup_2026-01-01-db.gz"), 'klok: lang stil geweest = deze ronde niets weg');
+$r = RR_Disk_Cleanup::cleanup();
+ok($r['count'] === 1, 'klok: de ronde daarna gaat weer gewoon');
+
+// Multisite: een subsite doet niets.
+function is_multisite() { return $GLOBALS['__ms'] ?? false; }
+function is_main_site() { return $GLOBALS['__main'] ?? true; }
+mk("$tmp/wp-content/updraft/backup_ms-db.gz", 60);
+$GLOBALS['__ms'] = true; $GLOBALS['__main'] = false;
+ok(!RR_Disk_Cleanup::cleanup_enabled() && RR_Disk_Cleanup::run() === [], 'multisite subsite: opruimen uit, run doet niets');
+ok(file_exists("$tmp/wp-content/updraft/backup_ms-db.gz"), 'multisite subsite: niets verwijderd');
+$GLOBALS['__ms'] = false;
 
 // Uit-schakelaar in wp-config: niets.
 mk("$tmp/wp-content/updraft/backup_2-db.gz", 60);

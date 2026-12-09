@@ -44,6 +44,7 @@ class RR_Disk_Cleanup {
     const OPT_ALERTED_AT      = 'rr_disk_alerted_at';      // wanneer de 50%-mail ging (leeg = nog niet)
     const OPT_SEEN            = 'rr_disk_seen';            // [pad => eerste keer gezien (timestamp)]
     const OPT_CLEANUP_SINCE   = 'rr_disk_cleanup_since';   // wanneer opruimen aan ging (timestamp)
+    const OPT_LAST_RUN        = 'rr_disk_last_cleanup_run'; // vorige opruimronde (timestamp), voor de klokcontrole
 
     const ALERT_PCT      = 50;     // bij dit percentage van het pakket een mail
     const REARM_PCT      = 45;     // pas hieronder mag er later weer een mail komen
@@ -54,20 +55,22 @@ class RR_Disk_Cleanup {
     const WALK_BUDGET    = 20;     // seconden voor het tellen van de WordPress-map
     const MAX_ITEMS      = 25;     // zoveel bestanden tonen/versturen
     const MAX_DELETES    = 500;    // veiligheidsgrens per ronde
-    const MAX_SEEN       = 2000;   // zoveel backups onthouden we
+    const MAX_SEEN       = 5000;   // zoveel backups onthouden we (= maximum dat we per ronde bekijken)
+    const MAX_SCAN       = 5000;   // zoveel bestanden bekijken we per ronde
+    const MAX_GAP_DAYS   = 3;      // langer tussen twee rondes (of klok terug)? Dan deze ronde niets verwijderen
 
     /**
      * Bekende backupplekken, relatief aan de WordPress-map, met '/' als scheiding.
      * Alleen bestanden die hier exact op passen komen in aanmerking.
      */
     const RULES = [
-        'updraftplus'     => '#^wp-content/updraft/backup_[^/]+$#',
-        'all-in-one'      => '#^wp-content/ai1wm-backups/[^/]+\.wpress$#i',
-        'duplicator'      => '#^wp-content/backups-dup-(lite|pro)/[^/]+\.(zip|daf|sql)$#i',
-        'wpvivid'         => '#^wp-content/wpvivid_backup/[^/]+\.zip$#i',
-        'backwpup'        => '#^wp-content/uploads/backwpup-[^/]+-backups/[^/]+\.(zip|tar|tar\.gz|tgz|tar\.bz2)$#i',
-        'sql-dump'        => '#^(wp-content/)?[^/]+\.(sql|sql\.gz|sql\.zip)$#i',
-        'claude-backups'  => '#^(wp-content/)?claude-backups/.+$#',
+        'updraftplus'     => '#^wp-content/updraft/backup_[^/]+$#D',
+        'all-in-one'      => '#^wp-content/ai1wm-backups/[^/]+\.wpress$#iD',
+        'duplicator'      => '#^wp-content/backups-dup-(lite|pro)/[^/]+\.(zip|daf|sql)$#iD',
+        'wpvivid'         => '#^wp-content/wpvivid_backup/[^/]+\.zip$#iD',
+        'backwpup'        => '#^wp-content/uploads/backwpup-[^/]+-backups/[^/]+\.(zip|tar|tar\.gz|tgz|tar\.bz2)$#iD',
+        'sql-dump'        => '#^(wp-content/)?[^/]+\.(sql|sql\.gz|sql\.zip)$#iD',
+        'claude-backups'  => '#^(wp-content/)?claude-backups/.+$#D',
     ];
 
     /** Mappen (relatief) waar we zoeken; 'deep' = ook submappen. */
@@ -89,8 +92,24 @@ class RR_Disk_Cleanup {
         return defined( 'RR_DISK_DISABLE' ) && RR_DISK_DISABLE;
     }
 
+    /**
+     * Multisite: alle subsites delen dezelfde bestanden. Alleen de hoofdsite mag meten en
+     * opruimen, anders kan een beheerder van een subsite backups van het hele netwerk wissen.
+     */
+    public static function site_allowed(): bool {
+        return ! ( function_exists( 'is_multisite' ) && is_multisite() && function_exists( 'is_main_site' ) && ! is_main_site() );
+    }
+
+    /** Recht om de instellingen te wijzigen (op multisite: netwerkbeheerder). */
+    private static function can_manage(): bool {
+        if ( function_exists( 'is_multisite' ) && is_multisite() ) {
+            return current_user_can( 'manage_network_options' );
+        }
+        return current_user_can( 'manage_options' );
+    }
+
     public static function cleanup_enabled(): bool {
-        return ! self::disabled() && get_option( self::OPT_CLEANUP_ENABLED, '0' ) === '1';
+        return ! self::disabled() && self::site_allowed() && get_option( self::OPT_CLEANUP_ENABLED, '0' ) === '1';
     }
 
     /** Wordt aangeroepen door de add-on zodra die geladen is (dus alleen als hij aan staat). */
@@ -99,7 +118,7 @@ class RR_Disk_Cleanup {
         add_action( 'admin_post_rr_disk_toggle', [ __CLASS__, 'handle_toggle' ] );
         add_action( 'admin_post_rr_disk_run_now', [ __CLASS__, 'handle_run_now' ] );
         add_action( 'admin_post_rr_disk_quota', [ __CLASS__, 'handle_quota' ] );
-        if ( self::disabled() ) {
+        if ( self::disabled() || ! self::site_allowed() ) {
             return;
         }
         add_action( 'init', [ __CLASS__, 'schedule' ] );
@@ -123,6 +142,12 @@ class RR_Disk_Cleanup {
     public static function match_rule( string $rel ): ?string {
         $rel = ltrim( str_replace( '\\', '/', $rel ), '/' );
         if ( $rel === '' || strpos( $rel, '..' ) !== false ) {
+            return null;
+        }
+        // Beveiligings- en indexbestanden nooit, ook niet in een backupmap: die houden de
+        // backups ernaast onbereikbaar via de browser (.htaccess "deny from all", index.php).
+        $base = basename( $rel );
+        if ( $base[0] === '.' || preg_match( '#^(index\.(php|html?)|web\.config)$#iD', $base ) ) {
             return null;
         }
         foreach ( self::RULES as $name => $re ) {
@@ -156,7 +181,7 @@ class RR_Disk_Cleanup {
             $age   = $mtime > 0 ? (int) floor( ( $now - $mtime ) / 86400 ) : 0;
             $start = $mtime;
             if ( $seen !== null ) {
-                $start = max( $start, (int) ( $seen[ (string) $f['path'] ] ?? $now ) );
+                $start = max( $start, (int) ( $seen[ self::seen_key( (string) $f['path'], $mtime ) ] ?? $now ) );
             }
             $start = max( $start, $not_before );
             $out[] = [
@@ -175,18 +200,28 @@ class RR_Disk_Cleanup {
     }
 
     /**
-     * Bijwerken wanneer we elke backup voor het eerst zagen. Nieuwe paden krijgen $now,
-     * bekende houden hun datum, paden die er niet meer zijn vallen weg. Bij meer dan
-     * $cap backups onthouden we de nieuwste (de oudste waren toch al het langst bekend).
+     * Sleutel voor "eerste keer gezien": pad + bestandsdatum. Wordt een backup vervangen door
+     * een ander bestand met dezelfde naam (ook met een oude datum, bv. teruggezet), dan is het
+     * voor ons een nieuwe backup en begint de klok opnieuw.
      */
-    public static function update_seen( array $seen, array $paths, int $now, int $cap = self::MAX_SEEN ): array {
+    public static function seen_key( string $path, int $mtime ): string {
+        return $path . '|' . $mtime;
+    }
+
+    /**
+     * Bijwerken wanneer we elke backup voor het eerst zagen. Nieuwe sleutels krijgen $now,
+     * bekende houden hun datum, wat er niet meer is valt weg. Bij meer dan $cap onthouden we
+     * de oudste (die zijn het eerst aan de beurt; een vergeten sleutel begint later opnieuw,
+     * dat stelt verwijderen alleen uit).
+     */
+    public static function update_seen( array $seen, array $keys, int $now, int $cap = self::MAX_SEEN ): array {
         $out = [];
-        foreach ( $paths as $p ) {
-            $p         = (string) $p;
-            $out[ $p ] = isset( $seen[ $p ] ) ? (int) $seen[ $p ] : $now;
+        foreach ( $keys as $k ) {
+            $k         = (string) $k;
+            $out[ $k ] = isset( $seen[ $k ] ) ? (int) $seen[ $k ] : $now;
         }
         if ( count( $out ) > $cap ) {
-            arsort( $out );
+            asort( $out );
             $out = array_slice( $out, 0, $cap, true );
         }
         return $out;
@@ -319,10 +354,10 @@ class RR_Disk_Cleanup {
             }
             try {
                 $it = $deep
-                    ? new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $abs, FilesystemIterator::SKIP_DOTS ) )
+                    ? new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $abs, FilesystemIterator::SKIP_DOTS ), RecursiveIteratorIterator::LEAVES_ONLY, RecursiveIteratorIterator::CATCH_GET_CHILD )
                     : new FilesystemIterator( $abs, FilesystemIterator::SKIP_DOTS );
                 foreach ( $it as $info ) {
-                    if ( count( $files ) >= 5000 ) {
+                    if ( count( $files ) >= self::MAX_SCAN ) {
                         break;
                     }
                     if ( ! $info->isFile() && ! $info->isLink() ) {
@@ -397,7 +432,7 @@ class RR_Disk_Cleanup {
     // ── Dagelijkse ronde ─────────────────────────────────────────────────────
 
     public static function run(): array {
-        if ( self::disabled() ) {
+        if ( self::disabled() || ! self::site_allowed() ) {
             return [];
         }
         if ( get_transient( 'rr_disk_running' ) ) {
@@ -412,6 +447,14 @@ class RR_Disk_Cleanup {
         } finally {
             delete_transient( 'rr_disk_running' );
         }
+    }
+
+    /** Is de tijd sinds de vorige ronde normaal? Eerste ronde (geen vorige) is goed. */
+    public static function clock_ok( int $prev, int $now ): bool {
+        if ( $prev <= 0 ) {
+            return true;
+        }
+        return $now >= $prev - 3600 && $now - $prev <= self::MAX_GAP_DAYS * 86400;
     }
 
     /** Wanneer opruimen aan ging. Ontbreekt dat (bv. aangezet via WP-CLI), dan is het nu. */
@@ -434,7 +477,7 @@ class RR_Disk_Cleanup {
         $paths = [];
         foreach ( $files as $f ) {
             if ( empty( $f['link'] ) && self::match_rule( (string) $f['path'] ) !== null ) {
-                $paths[] = (string) $f['path'];
+                $paths[] = self::seen_key( (string) $f['path'], (int) ( $f['mtime'] ?? 0 ) );
             }
         }
         $seen = self::update_seen( (array) get_option( self::OPT_SEEN, [] ), $paths, $now );
@@ -508,6 +551,16 @@ class RR_Disk_Cleanup {
         $now     = time();
         $deleted = [];
         $bytes   = 0;
+        // Klokcontrole: lag de vorige ronde lang geleden of in de toekomst (klok verzet, site
+        // lang stil), dan deze ronde niets verwijderen. De volgende ronde gaat weer gewoon.
+        $prev = (int) get_option( self::OPT_LAST_RUN, 0 );
+        update_option( self::OPT_LAST_RUN, $now, false );
+        if ( ! self::clock_ok( $prev, $now ) ) {
+            self::find_backups( $now ); // wel bijhouden wat we zien
+            $result = [ 'at' => gmdate( 'c', $now ), 'count' => 0, 'bytes' => 0, 'items' => [], 'skipped' => 'clock' ];
+            update_option( self::OPT_LAST_CLEANUP, $result, false );
+            return $result;
+        }
         foreach ( self::find_backups( $now ) as $b ) {
             if ( empty( $b['due'] ) || count( $deleted ) >= self::MAX_DELETES ) {
                 continue;
@@ -621,6 +674,10 @@ class RR_Disk_Cleanup {
             echo '<p>' . esc_html__( 'Uit via wp-config (RR_DISK_DISABLE).', 'rankrepair' ) . '</p>';
             return;
         }
+        if ( ! self::site_allowed() ) {
+            echo '<p>' . esc_html__( 'Op een multisite werkt dit alleen op de hoofdsite: alle sites delen dezelfde bestanden.', 'rankrepair' ) . '</p>';
+            return;
+        }
         $on   = self::cleanup_enabled();
         $s    = (array) get_option( self::OPT_STATUS, [] );
         $last = (array) get_option( self::OPT_LAST_CLEANUP, [] );
@@ -687,7 +744,9 @@ class RR_Disk_Cleanup {
             echo '<tr><th>' . esc_html__( 'Laatst opgeruimd', 'rankrepair' ) . '</th><td>' . esc_html( sprintf(
                 __( '%1$s geleden — %2$d bestanden, %3$s', 'rankrepair' ),
                 human_time_diff( strtotime( $last['at'] ) ), (int) $last['count'], self::fmt( (int) $last['bytes'] )
-            ) ) . '</td></tr>';
+            ) ) . ( ( $last['skipped'] ?? '' ) === 'clock'
+                ? '<div class="description">' . esc_html__( 'Overgeslagen: de vorige ronde was langer dan 3 dagen geleden (of de serverklok liep terug). Voor de zekerheid is er niets verwijderd; de volgende ronde gaat weer gewoon.', 'rankrepair' ) . '</div>'
+                : '' ) . '</td></tr>';
         }
         echo '</tbody></table>';
 
@@ -730,7 +789,7 @@ class RR_Disk_Cleanup {
     }
 
     public static function handle_toggle(): void {
-        if ( ! current_user_can( 'manage_options' ) ) {
+        if ( ! self::can_manage() || ! self::site_allowed() ) {
             wp_die( 'forbidden' );
         }
         check_admin_referer( 'rr_disk_toggle' );
@@ -742,6 +801,7 @@ class RR_Disk_Cleanup {
         } else {
             delete_option( self::OPT_CLEANUP_SINCE );
         }
+        delete_option( self::OPT_LAST_RUN );
         // Aanzetten verwijdert nog niets: dat gebeurt bij de volgende nachtronde
         // of via "Nu opruimen en meten".
         wp_safe_redirect( admin_url( 'admin.php?page=rankrepair-disk-cleanup' ) );
@@ -749,7 +809,7 @@ class RR_Disk_Cleanup {
     }
 
     public static function handle_quota(): void {
-        if ( ! current_user_can( 'manage_options' ) ) {
+        if ( ! self::can_manage() || ! self::site_allowed() ) {
             wp_die( 'forbidden' );
         }
         check_admin_referer( 'rr_disk_quota' );
@@ -771,7 +831,7 @@ class RR_Disk_Cleanup {
     }
 
     public static function handle_run_now(): void {
-        if ( ! current_user_can( 'manage_options' ) ) {
+        if ( ! self::can_manage() || ! self::site_allowed() ) {
             wp_die( 'forbidden' );
         }
         check_admin_referer( 'rr_disk_run_now' );
@@ -783,7 +843,7 @@ class RR_Disk_Cleanup {
     /** Bij verwijderen van de plugin. */
     public static function uninstall(): void {
         self::unschedule();
-        foreach ( [ self::OPT_CLEANUP_ENABLED, self::OPT_STATUS, self::OPT_LAST_CLEANUP, self::OPT_QUOTA_GB, self::OPT_ALERTED_AT, self::OPT_SEEN, self::OPT_CLEANUP_SINCE ] as $o ) {
+        foreach ( [ self::OPT_CLEANUP_ENABLED, self::OPT_STATUS, self::OPT_LAST_CLEANUP, self::OPT_QUOTA_GB, self::OPT_ALERTED_AT, self::OPT_SEEN, self::OPT_CLEANUP_SINCE, self::OPT_LAST_RUN ] as $o ) {
             delete_option( $o );
         }
         delete_transient( 'rr_disk_running' );
