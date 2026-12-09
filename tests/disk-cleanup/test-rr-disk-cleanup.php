@@ -183,6 +183,32 @@ ok($s === ['a' => 100, 'b' => 999], 'update_seen: bekend houdt datum, nieuw krij
 $s = RR_Disk_Cleanup::update_seen(['a' => 1, 'b' => 2, 'c' => 3], ['a', 'b', 'c'], 999, 2);
 ok(count($s) === 2 && isset($s['a'], $s['b']), 'update_seen: boven het maximum blijven de oudste (die zijn het eerst aan de beurt)');
 
+// Bewaren
+$c = RR_Disk_Cleanup::classify($f, $now, 14, null, 0, ['wp-content/updraft/backup_a-db.gz' => $now]);
+ok($c[0]['kept'] === true && $c[0]['due'] === false, 'bewaard: 60 dagen oud maar niet weg');
+$c = RR_Disk_Cleanup::classify($f, $now, 14, null, 0, ['wp-content/updraft/backup_ANDERS-db.gz' => $now]);
+ok($c[0]['kept'] === false && $c[0]['due'] === true, 'bewaren van een ander bestand telt niet');
+$k = RR_Disk_Cleanup::clean_keep(['wp-config.php' => 1, '/dump.sql' => 2, 'wp-content/uploads/x.jpg' => 3, 'claude-backups/.htaccess' => 4, 'wp-content/updraft/backup_a-db.gz' => 5]);
+ok($k === ['dump.sql' => 2, 'wp-content/updraft/backup_a-db.gz' => 5], 'bewaarlijst houdt alleen echte backuppaden');
+$big = []; for ($i = 0; $i < 600; $i++) $big["dump$i.sql"] = $i;
+$k = RR_Disk_Cleanup::clean_keep($big);
+ok(count($k) === 500 && isset($k['dump599.sql']) && !isset($k['dump0.sql']), 'bewaarlijst hooguit 500 (de laatste)');
+$many = []; for ($i = 0; $i < 30; $i++) $many[] = ['path' => "x$i.sql", 'bytes' => 100 - $i, 'due' => false, 'kept' => $i === 29];
+$sum = RR_Disk_Cleanup::summarize($many);
+ok(count($sum['items']) === 26 && end($sum['items'])['path'] === 'x29.sql', 'bewaarde backup altijd zichtbaar, ook buiten de top 25');
+
+// Status bijwerken na Bewaren
+$GLOBALS['__opts']['rr_disk_status'] = ['backups' => ['due_count' => 2, 'due_bytes' => 300, 'items' => [
+    ['path' => 'a.sql', 'bytes' => 100, 'due' => true, 'due_at' => 1],
+    ['path' => 'b.sql', 'bytes' => 200, 'due' => true, 'due_at' => 1]]]];
+RR_Disk_Cleanup::apply_keep_to_status('a.sql', true);
+$st = $GLOBALS['__opts']['rr_disk_status']['backups'];
+ok($st['items'][0]['kept'] === true && $st['items'][0]['due'] === false && $st['due_count'] === 1 && $st['due_bytes'] === 200, 'bewaren: telling meteen bijgewerkt');
+RR_Disk_Cleanup::apply_keep_to_status('a.sql', false);
+$st = $GLOBALS['__opts']['rr_disk_status']['backups'];
+ok($st['items'][0]['kept'] === false && $st['items'][0]['due'] === true && $st['due_count'] === 2, 'niet meer bewaren: weer zoals het was');
+unset($GLOBALS['__opts']['rr_disk_status']);
+
 // Klokcontrole
 ok(RR_Disk_Cleanup::clock_ok(0, $now), 'klok: eerste ronde is goed');
 ok(RR_Disk_Cleanup::clock_ok($now - $D, $now), 'klok: gisteren is goed');

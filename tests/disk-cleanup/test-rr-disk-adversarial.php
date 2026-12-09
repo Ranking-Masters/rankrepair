@@ -90,8 +90,13 @@ $GLOBALS['__opts']['rr_disk_cleanup_since']   = time() - 15 * $D;
 $seen = [];
 foreach (RR_Disk_Cleanup::scan_files() as $f) $seen[RR_Disk_Cleanup::seen_key($f['path'], (int) $f['mtime'])] = time() - 900 * $D;
 $GLOBALS['__opts']['rr_disk_seen'] = $seen;
+// "Bewaren" op één oude backup: die mag nooit weg.
+$bewaard = mk("$tmp/wp-content/updraft/backup_BELANGRIJK-db.gz", 400);
+$GLOBALS['__opts']['rr_disk_seen'][RR_Disk_Cleanup::seen_key('wp-content/updraft/backup_BELANGRIJK-db.gz', filemtime($bewaard))] = time() - 900 * $D;
+$GLOBALS['__opts']['rr_disk_keep'] = ['wp-content/updraft/backup_BELANGRIJK-db.gz' => time()];
 
 $r = RR_Disk_Cleanup::cleanup();
+ok(file_exists($bewaard), 'bewaarde backup (400 dagen oud) blijft staan');
 
 $gemist = array_filter($weg, 'file_exists');
 ok(!$gemist, 'alle 8 oude backups op bekende plekken weg' . ($gemist ? ': ' . implode(', ', $gemist) : ''));

@@ -45,6 +45,8 @@ class RR_Disk_Cleanup {
     const OPT_SEEN            = 'rr_disk_seen';            // [pad => eerste keer gezien (timestamp)]
     const OPT_CLEANUP_SINCE   = 'rr_disk_cleanup_since';   // wanneer opruimen aan ging (timestamp)
     const OPT_LAST_RUN        = 'rr_disk_last_cleanup_run'; // vorige opruimronde (timestamp), voor de klokcontrole
+    const OPT_KEEP            = 'rr_disk_keep';            // [pad => moment van "Bewaren"]: nooit verwijderen
+    const MAX_KEEP            = 500;
 
     const ALERT_PCT      = 50;     // bij dit percentage van het pakket een mail
     const REARM_PCT      = 45;     // pas hieronder mag er later weer een mail komen
@@ -123,6 +125,7 @@ class RR_Disk_Cleanup {
         add_action( 'admin_post_rr_disk_toggle', [ __CLASS__, 'handle_toggle' ] );
         add_action( 'admin_post_rr_disk_run_now', [ __CLASS__, 'handle_run_now' ] );
         add_action( 'admin_post_rr_disk_quota', [ __CLASS__, 'handle_quota' ] );
+        add_action( 'admin_post_rr_disk_keep', [ __CLASS__, 'handle_keep' ] );
         if ( self::disabled() || ! self::site_allowed() ) {
             return;
         }
@@ -172,7 +175,7 @@ class RR_Disk_Cleanup {
      * Geeft alle backups terug met 'rule', 'age_days' (volgens bestandsdatum), 'due' (mag weg)
      * en 'due_at' (vanaf wanneer hij weg mag).
      */
-    public static function classify( array $files, int $now, int $max_age_days = self::MAX_AGE_DAYS, ?array $seen = null, int $not_before = 0 ): array {
+    public static function classify( array $files, int $now, int $max_age_days = self::MAX_AGE_DAYS, ?array $seen = null, int $not_before = 0, array $keep = [] ): array {
         $out = [];
         foreach ( $files as $f ) {
             if ( ! empty( $f['link'] ) || ! isset( $f['path'] ) ) {
@@ -189,12 +192,14 @@ class RR_Disk_Cleanup {
                 $start = max( $start, (int) ( $seen[ self::seen_key( (string) $f['path'], $mtime ) ] ?? $now ) );
             }
             $start = max( $start, $not_before );
+            $kept  = isset( $keep[ (string) $f['path'] ] );
             $out[] = [
                 'path'     => (string) $f['path'],
                 'bytes'    => (int) ( $f['bytes'] ?? 0 ),
                 'rule'     => $rule,
                 'age_days' => max( 0, $age ),
-                'due'      => $mtime > 0 && $now - $start > $max_age_days * 86400,
+                'kept'     => $kept,
+                'due'      => ! $kept && $mtime > 0 && $now - $start > $max_age_days * 86400,
                 'due_at'   => $mtime > 0 ? $start + $max_age_days * 86400 + 1 : 0,
             ];
         }
@@ -254,8 +259,31 @@ class RR_Disk_Cleanup {
             'bytes'     => $total,
             'due_count' => $due_n,
             'due_bytes' => $due,
-            'items'     => array_slice( $backups, 0, $limit ),
+            'items'     => self::visible_items( $backups, $limit ),
         ];
+    }
+
+    /** De grootste $limit backups, plus altijd alle bewaarde (zodat je ze kunt terugzetten). */
+    private static function visible_items( array $backups, int $limit ): array {
+        $items = array_slice( $backups, 0, $limit );
+        foreach ( array_slice( $backups, $limit ) as $b ) {
+            if ( ! empty( $b['kept'] ) ) {
+                $items[] = $b;
+            }
+        }
+        return $items;
+    }
+
+    /** De lijst "Bewaren" opschonen: alleen geldige backuppaden, hooguit MAX_KEEP. */
+    public static function clean_keep( array $keep ): array {
+        $out = [];
+        foreach ( $keep as $path => $at ) {
+            $path = ltrim( str_replace( '\\', '/', (string) $path ), '/' );
+            if ( self::match_rule( $path ) !== null ) {
+                $out[ $path ] = (int) $at;
+            }
+        }
+        return array_slice( $out, -self::MAX_KEEP, null, true );
     }
 
     /** Percentage van het pakket; null als het pakket onbekend is. */
@@ -487,7 +515,8 @@ class RR_Disk_Cleanup {
         }
         $seen = self::update_seen( (array) get_option( self::OPT_SEEN, [] ), $paths, $now );
         update_option( self::OPT_SEEN, $seen, false );
-        return self::classify( $files, $now, self::MAX_AGE_DAYS, $seen, self::cleanup_enabled() ? self::cleanup_since() : 0 );
+        $keep = self::clean_keep( (array) get_option( self::OPT_KEEP, [] ) );
+        return self::classify( $files, $now, self::MAX_AGE_DAYS, $seen, self::cleanup_enabled() ? self::cleanup_since() : 0, $keep );
     }
 
     public static function measure(): array {
@@ -570,7 +599,7 @@ class RR_Disk_Cleanup {
             return $result;
         }
         foreach ( self::find_backups( $now ) as $b ) {
-            if ( empty( $b['due'] ) || count( $deleted ) >= self::MAX_DELETES ) {
+            if ( empty( $b['due'] ) || ! empty( $b['kept'] ) || count( $deleted ) >= self::MAX_DELETES ) {
                 continue;
             }
             $abs  = $root . '/' . $b['path'];
@@ -760,15 +789,19 @@ class RR_Disk_Cleanup {
 
         $items = (array) ( $s['backups']['items'] ?? [] );
         if ( $items ) {
-            echo '<table class="widefat striped" style="max-width:900px"><thead><tr><th>' . esc_html__( 'Bestand', 'rankrepair' ) . '</th><th>' . esc_html__( 'Soort', 'rankrepair' ) . '</th><th>' . esc_html__( 'Grootte', 'rankrepair' ) . '</th><th>' . esc_html__( 'Leeftijd', 'rankrepair' ) . '</th><th></th></tr></thead><tbody>';
+            echo '<table class="widefat striped" style="max-width:900px"><thead><tr><th>' . esc_html__( 'Bestand', 'rankrepair' ) . '</th><th>' . esc_html__( 'Soort', 'rankrepair' ) . '</th><th>' . esc_html__( 'Grootte', 'rankrepair' ) . '</th><th>' . esc_html__( 'Leeftijd', 'rankrepair' ) . '</th><th>' . esc_html__( 'Status', 'rankrepair' ) . '</th><th></th></tr></thead><tbody>';
             foreach ( $items as $it ) {
-                $due = ! empty( $it['due'] );
+                $due  = ! empty( $it['due'] );
+                $kept = ! empty( $it['kept'] );
                 echo '<tr><td><code>' . esc_html( (string) $it['path'] ) . '</code></td><td>' . esc_html( (string) $it['rule'] ) . '</td><td>' . esc_html( self::fmt( (int) $it['bytes'] ) ) . '</td><td>' . esc_html( sprintf( __( '%d dagen', 'rankrepair' ), (int) $it['age_days'] ) ) . '</td><td>'
-                    . ( $due
-                        ? esc_html( $on ? __( 'gaat weg', 'rankrepair' ) : __( 'zou weg gaan', 'rankrepair' ) )
-                        : ( ! empty( $it['due_at'] )
-                            ? esc_html( sprintf( __( 'blijft tot %s', 'rankrepair' ), date_i18n( 'j F', (int) $it['due_at'] ) ) )
-                            : esc_html__( 'blijft (te nieuw)', 'rankrepair' ) ) ) . '</td></tr>';
+                    . ( $kept
+                        ? '<strong>' . esc_html__( 'bewaard — wordt nooit verwijderd', 'rankrepair' ) . '</strong>'
+                        : ( $due
+                            ? esc_html( $on ? __( 'gaat weg', 'rankrepair' ) : __( 'zou weg gaan', 'rankrepair' ) )
+                            : ( ! empty( $it['due_at'] )
+                                ? esc_html( sprintf( __( 'blijft tot %s', 'rankrepair' ), date_i18n( 'j F', (int) $it['due_at'] ) ) )
+                                : esc_html__( 'blijft (te nieuw)', 'rankrepair' ) ) ) )
+                    . '</td><td>' . self::keep_button( (string) $it['path'], $kept ) . '</td></tr>';
             }
             echo '</tbody></table>';
         }
@@ -838,6 +871,60 @@ class RR_Disk_Cleanup {
         exit;
     }
 
+    private static function keep_button( string $path, bool $kept ): string {
+        return '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" style="margin:0">'
+            . wp_nonce_field( 'rr_disk_keep', '_wpnonce', true, false )
+            . '<input type="hidden" name="action" value="rr_disk_keep">'
+            . '<input type="hidden" name="path" value="' . esc_attr( $path ) . '">'
+            . '<input type="hidden" name="keep" value="' . ( $kept ? '0' : '1' ) . '">'
+            . '<button class="button button-small">' . esc_html( $kept ? __( 'Niet meer bewaren', 'rankrepair' ) : __( 'Bewaren', 'rankrepair' ) ) . '</button>'
+            . '</form>';
+    }
+
+    /** "Bewaren" aan/uit voor één backup. Werkt de laatste meting meteen bij. */
+    public static function handle_keep(): void {
+        if ( ! self::can_manage() || ! self::site_allowed() ) {
+            wp_die( 'forbidden' );
+        }
+        check_admin_referer( 'rr_disk_keep' );
+        $path = isset( $_POST['path'] ) ? ltrim( str_replace( '\\', '/', (string) wp_unslash( $_POST['path'] ) ), '/' ) : '';
+        $on   = isset( $_POST['keep'] ) && $_POST['keep'] === '1';
+        if ( $path !== '' && self::match_rule( $path ) !== null ) {
+            $keep = self::clean_keep( (array) get_option( self::OPT_KEEP, [] ) );
+            if ( $on ) {
+                $keep[ $path ] = time();
+            } else {
+                unset( $keep[ $path ] );
+            }
+            update_option( self::OPT_KEEP, self::clean_keep( $keep ), false );
+            self::apply_keep_to_status( $path, $on );
+        }
+        wp_safe_redirect( admin_url( 'admin.php?page=rankrepair-disk-cleanup' ) );
+        exit;
+    }
+
+    /** De opgeslagen meting bijwerken na "Bewaren", zonder opnieuw te meten. */
+    public static function apply_keep_to_status( string $path, bool $on ): void {
+        $s = get_option( self::OPT_STATUS, null );
+        if ( ! is_array( $s ) || empty( $s['backups']['items'] ) ) {
+            return;
+        }
+        foreach ( $s['backups']['items'] as &$it ) {
+            if ( ( $it['path'] ?? '' ) !== $path ) {
+                continue;
+            }
+            $was_due    = ! empty( $it['due'] );
+            $it['kept'] = $on;
+            // Na "niet meer bewaren" geldt de gewone datum weer (de nachtronde rekent het precies uit).
+            $it['due']  = ! $on && ! empty( $it['due_at'] ) && time() >= (int) $it['due_at'];
+            $delta      = (int) $it['due'] - (int) $was_due;
+            $s['backups']['due_count'] = max( 0, (int) ( $s['backups']['due_count'] ?? 0 ) + $delta );
+            $s['backups']['due_bytes'] = max( 0, (int) ( $s['backups']['due_bytes'] ?? 0 ) + $delta * (int) ( $it['bytes'] ?? 0 ) );
+        }
+        unset( $it );
+        update_option( self::OPT_STATUS, $s, false );
+    }
+
     public static function handle_run_now(): void {
         if ( ! self::can_manage() || ! self::site_allowed() ) {
             wp_die( 'forbidden' );
@@ -851,7 +938,7 @@ class RR_Disk_Cleanup {
     /** Bij verwijderen van de plugin. */
     public static function uninstall(): void {
         self::unschedule();
-        foreach ( [ self::OPT_CLEANUP_ENABLED, self::OPT_STATUS, self::OPT_LAST_CLEANUP, self::OPT_QUOTA_GB, self::OPT_ALERTED_AT, self::OPT_SEEN, self::OPT_CLEANUP_SINCE, self::OPT_LAST_RUN ] as $o ) {
+        foreach ( [ self::OPT_CLEANUP_ENABLED, self::OPT_STATUS, self::OPT_LAST_CLEANUP, self::OPT_QUOTA_GB, self::OPT_ALERTED_AT, self::OPT_SEEN, self::OPT_CLEANUP_SINCE, self::OPT_LAST_RUN, self::OPT_KEEP ] as $o ) {
             delete_option( $o );
         }
         delete_transient( 'rr_disk_running' );

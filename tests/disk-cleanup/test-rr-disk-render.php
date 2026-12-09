@@ -14,7 +14,7 @@ function esc_html__($s, $d = null) { return esc_html($s); }
 function esc_attr($s) { return esc_html($s); }
 function esc_url($s) { return (string) $s; }
 function admin_url($p = '') { return 'https://x.test/wp-admin/' . $p; }
-function wp_nonce_field($a) { echo '<input type="hidden" name="_wpnonce" value="n">'; }
+function wp_nonce_field($a, $n = '_wpnonce', $r = true, $echo = true) { $h = '<input type="hidden" name="_wpnonce" value="n">'; if ($echo) echo $h; return $h; }
 function human_time_diff($t) { return '1 uur'; }
 function size_format($b, $d = 0) { return round($b / 1048576, $d) . ' MB'; }
 function esc_attr__($s, $d = null) { return esc_html($s); }
@@ -39,6 +39,7 @@ $GLOBALS['__opts']['rr_disk_status'] = [
         ['path' => 'wp-content/updraft/backup_<x>-db.gz', 'rule' => 'updraftplus', 'bytes' => 2e8, 'age_days' => 30, 'due' => true],
         ['path' => 'wp-content/updraft/backup_y-db.gz', 'rule' => 'updraftplus', 'bytes' => 1e8, 'age_days' => 2, 'due' => false, 'due_at' => gmmktime(0, 0, 1, 12, 22, 2026)],
         ['path' => 'wp-content/updraft/backup_z-db.gz', 'rule' => 'updraftplus', 'bytes' => 1e8, 'age_days' => 1, 'due' => false],
+        ['path' => 'wp-content/updraft/backup_k-db.gz', 'rule' => 'updraftplus', 'bytes' => 1e8, 'age_days' => 400, 'due' => false, 'kept' => true, 'due_at' => 1],
     ]],
     'backup_tables' => [['name' => 'wp_postmeta_backup', 'bytes' => 4e8]],
 ];
@@ -50,6 +51,9 @@ ok(strpos($h, 'gaat weg') !== false && strpos($h, 'blijft (te nieuw)') !== false
 ok(strpos($h, 'blijft tot 22-12-2026') !== false, 'aan: datum waarop een backup weg mag');
 ok(strpos($h, 'Aan sinds 8-12-2026') !== false && strpos($h, '14 dagen daarna') !== false, 'aan: sinds wanneer + 14 dagen-uitleg');
 ok(strpos($h, 'gaan weg bij de volgende ronde') !== false, 'aan: samenvatting backups');
+ok(substr_count($h, '>Bewaren</button>') === 3, 'knop "Bewaren" bij elke niet-bewaarde backup');
+ok(substr_count($h, '>Niet meer bewaren</button>') === 1 && strpos($h, 'bewaard — wordt nooit verwijderd') !== false, 'bewaarde backup: status + knop terugzetten');
+ok(strpos($h, 'name="action" value="rr_disk_keep"') !== false && strpos($h, 'value="wp-content/updraft/backup_&lt;x&gt;-db.gz"') !== false, 'bewaar-formulier met ge-escaped pad');
 ok(strpos($h, 'minstens') !== false, 'afgebroken telling gemeld');
 ok(strpos($h, 'wp_postmeta_backup') !== false, 'backuptabel getoond');
 ok(strpos($h, '<x>') === false && strpos($h, '&lt;x&gt;') !== false, 'paden ge-escaped');
