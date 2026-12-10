@@ -34,6 +34,11 @@ class RR_Addon_Structured_Data extends RR_Addon_Base {
             require_once $dedupe_file;
             RR_SD_Dedupe::register_hooks();
         }
+        $merchant_file = __DIR__ . '/class-sd-merchant.php';
+        if (file_exists($merchant_file)) {
+            require_once $merchant_file;
+            RR_SD_Merchant::register_hooks();
+        }
         if (file_exists($builder_file))  require_once $builder_file;
         if (file_exists($scanner_file))  require_once $scanner_file;
         if (file_exists($template_file)) require_once $template_file;
@@ -281,6 +286,16 @@ class RR_Addon_Structured_Data extends RR_Addon_Base {
                 ],
                 'description' => __('Haalt de losse BreadcrumbList-JSON-LD van WooCommerce weg, bijvoorbeeld als Yoast er al een uitgeeft. De zichtbare broodkruimel blijft staan. Alleen dit schemablok verdwijnt; de BreadcrumbList van Yoast of van RankRepair blijft zoals die was. Zet dit niet aan als je SEO-plugin geen eigen BreadcrumbList uitgeeft, want dan heeft de pagina er geen meer.', 'rankrepair'),
             ];
+            if (class_exists('RR_SD_Merchant')) {
+                $sections[] = [
+                    'id'          => 'structured-data-merchant',
+                    'title'       => __('Productgegevens (Google)', 'rankrepair'),
+                    'icon'        => 'structured-data',
+                    'priority'    => 31,
+                    'description' => __('Retourbeleid, verzending, merk, GTIN en SKU-controle voor productpagina\'s', 'rankrepair'),
+                    'fields'      => RR_SD_Merchant::settings_fields(),
+                ];
+            }
             $sections[$last]['fields'][] = [
                 'name'        => RR_SD_Builder::OPTION_SKIP_PRODUCT_WHEN_WC,
                 'label'       => __('Product van WooCommerce als basis', 'rankrepair'),
