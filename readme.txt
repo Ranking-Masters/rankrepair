@@ -4,7 +4,7 @@ Tags: seo, meta titles, meta descriptions, pagespeed, optimization
 Requires at least: 5.8
 Tested up to: 6.7
 Requires PHP: 7.4
-Stable tag: 1.9.14
+Stable tag: 1.9.15
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -60,6 +60,11 @@ Ga naar de Google Cloud Console, maak een project aan en activeer de PageSpeed I
 Ja! RankRepair is modulair opgebouwd. Je kunt eenvoudig nieuwe add-ons toevoegen door de RR_Addon_Base class te extenden.
 
 == Changelog ==
+
+= 1.9.15 =
+* Nieuwe add-on "Schijfruimte & backups": meet hoeveel ruimte de site gebruikt (balk: site / backups / vrij) en mailt dev@rankingmasters.nl bij 50% van het pakket.
+* Opruimen van backups op de server zelf (UpdraftPlus, All-in-One, Duplicator, WPvivid, BackWPup, losse SQL-dumps, claude-backups) na 14 dagen. Staat standaard UIT; host-backups (Kinsta, Hostinger) worden nooit aangeraakt.
+* Veiligheid: alleen bekende backupplekken, inhoudscontrole (het bestand moet echt een zip/gzip/SQL/... zijn), 14 dagen pas vanaf het aanzetten, knop "Bewaren" per backup, klokcontrole, geen symlinks, nooit .htaccess/index-bestanden. Uit te zetten met RR_DISK_DISABLE.
 
 = 1.9.14 =
 * Structured data: FAQPage wordt nu ook gemaakt van Divi-toggles en -accordeons met een vraag als titel (eindigt op een vraagteken). Op Divi-sites kwam er eerder nooit een FAQPage.
