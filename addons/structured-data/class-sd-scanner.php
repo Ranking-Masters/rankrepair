@@ -109,6 +109,8 @@ class RR_SD_Scanner {
 
                     <?php $this->render_faq_hint(); ?>
 
+                    <?php if ($selected === 'product') $this->render_sku_check(); ?>
+
                     <?php if (empty($schemas)): ?>
                         <p class="rr-sd-empty"><?php _e('Geen JSON-LD gevonden op deze pagina.', 'rankrepair'); ?></p>
                     <?php else: ?>
@@ -721,6 +723,33 @@ class RR_SD_Scanner {
      * FAQPage staat aan, maar de voorbeeldpagina heeft geen FAQ die RankRepair kan lezen. Dan helpt
      * "Configureer in Instellingen" niet (daar staat FAQPage al aan): leg uit waar de FAQ moet staan.
      */
+    /**
+     * SKU-controle: producten met een SKU die Google mogelijk afkeurt (spatie, niet-ASCII-teken,
+     * streepje aan het eind, meer dan 50 tekens). Alleen een melding met links; de SKU wordt nooit
+     * automatisch aangepast.
+     */
+    private function render_sku_check(): void {
+        if (!class_exists('RR_SD_Merchant') || !class_exists('WooCommerce')) return;
+        $bad = RR_SD_Merchant::invalid_skus(200);
+        if (!$bad) return;
+        $dropping = get_option(RR_SD_Merchant::OPT_SKU_DROP, '0') === '1';
+        ?>
+        <div class="rr-sd-suggest rr-sd-sku-check">
+            <h3><?php echo esc_html(sprintf(_n('%d product met een SKU die Google mogelijk afkeurt', '%d producten met een SKU die Google mogelijk afkeurt', count($bad), 'rankrepair'), count($bad))); ?></h3>
+            <p class="rr-sd-note"><?php echo esc_html($dropping
+                ? __('"Ongeldige SKU weglaten" staat aan: deze SKU\'s staan niet in de schema. Pas ze in WooCommerce aan als dat kan; RankRepair verandert ze niet (kassa, voorraad, feeds).', 'rankrepair')
+                : __('Pas ze in WooCommerce aan als dat kan, of zet in Instellingen → Productgegevens "Ongeldige SKU weglaten" aan. RankRepair verandert de SKU zelf niet (kassa, voorraad, feeds).', 'rankrepair')); ?></p>
+            <ul>
+                <?php foreach ($bad as $p): $edit = get_edit_post_link($p['id'], 'raw'); ?>
+                <li><code><?php echo esc_html($p['sku']); ?></code> —
+                    <?php if ($edit): ?><a href="<?php echo esc_url($edit); ?>"><?php echo esc_html($p['name'] ?: '#' . $p['id']); ?></a><?php else: echo esc_html($p['name']); endif; ?>
+                    <span class="rr-sd-note">(<?php echo esc_html(implode(', ', $p['problems'])); ?>)</span></li>
+                <?php endforeach; ?>
+            </ul>
+        </div>
+        <?php
+    }
+
     private function render_faq_hint(): void {
         if ($this->faq_missing_post === null) return;
         $edit = $this->faq_missing_post ? get_edit_post_link($this->faq_missing_post, 'edit') : '';

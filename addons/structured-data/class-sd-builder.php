@@ -121,6 +121,9 @@ class RR_SD_Builder {
             if (!empty($lines)) $org['sameAs'] = $lines;
         }
 
+        // Retourbeleid (Productgegevens voor Google): één keer op de Organization.
+        if (class_exists('RR_SD_Merchant')) $org = RR_SD_Merchant::add_to_organization($org);
+
         return $org;
     }
 
@@ -345,6 +348,9 @@ class RR_SD_Builder {
             ];
         }
 
+        // Productgegevens voor Google: retourbeleid, verzending, merk, GTIN, SKU-controle.
+        if (class_exists('RR_SD_Merchant')) $schema = RR_SD_Merchant::enrich_product($schema, $product);
+
         return $schema;
     }
 
@@ -542,7 +548,9 @@ class RR_SD_Builder {
             'url'         => $row['url'],
         ];
         // Alleen een echte WooCommerce-SKU; geen verzonnen waarde.
-        if ((string) ($row['sku'] ?? '') !== '') $variant['sku'] = (string) $row['sku'];
+        if ((string) ($row['sku'] ?? '') !== '' && (!class_exists('RR_SD_Merchant') || RR_SD_Merchant::keep_sku((string) $row['sku']))) {
+            $variant['sku'] = (string) $row['sku'];
+        }
         if ($image) $variant['image'] = $image;
 
         $variant['isVariantOf'] = [
@@ -584,7 +592,7 @@ class RR_SD_Builder {
             'description' => wp_strip_all_tags($product->get_short_description() ?: $product->get_name()),
             'url'         => $url,
         ];
-        if ($product->get_sku()) $variant['sku'] = $product->get_sku();
+        if ($product->get_sku() && (!class_exists('RR_SD_Merchant') || RR_SD_Merchant::keep_sku($product->get_sku()))) $variant['sku'] = $product->get_sku();
         if ($image) $variant['image'] = $image;
 
         $variant['isVariantOf'] = [
