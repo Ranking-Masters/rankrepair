@@ -323,7 +323,7 @@ class RR_SD_Template {
                 $price_excl = wc_get_price_excluding_tax($product);
 
                 $vars['product_name']         = $product->get_name();
-                $vars['product_sku']          = $product->get_sku() ?: 'product-' . $product->get_id();
+                $vars['product_sku']          = (string) $product->get_sku(); // geen verzonnen sku: leeg → veld valt weg
                 $vars['product_category']     = $cats ? end($cats) : '';
                 $vars['product_description']  = wp_strip_all_tags($product->get_short_description() ?: $product->get_name());
                 $vars['product_price_excl']   = is_numeric($price_excl) ? number_format((float) $price_excl, 2, '.', '') : '';
@@ -550,7 +550,6 @@ class RR_SD_Template {
                 'name'        => $child->name,
                 'description' => wp_strip_all_tags($child->description ?: $child->name),
                 'url'         => $url,
-                'sku'         => $child->slug,
             ];
             if ($img) $v['image'] = $img;
 
@@ -593,11 +592,8 @@ class RR_SD_Template {
         $group_id = trailingslashit($context['url'] ?? '') . '#productgroup';
 
         // Lichte query i.p.v. wc_get_products(): zie RR_SD_Builder::light_products().
-        $variants = [];
-        foreach (RR_SD_Builder::light_products($term->slug, 100) as $row) {
-            $variants[] = RR_SD_Builder::light_row_to_variant($row, $group_id, $term);
-        }
-        return $variants;
+        // Alleen producten met een prijs: een variant zonder offers keurt Google af.
+        return RR_SD_Builder::variants_from_rows(RR_SD_Builder::light_products($term->slug, 100), $group_id, $term);
     }
 
     /**

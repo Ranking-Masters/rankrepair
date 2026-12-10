@@ -47,7 +47,7 @@ $back = RR_SD_Builder::light_row_to_variant(['stock' => 'onbackorder'] + $row, '
 ok($back['offers']['availability'] === 'https://schema.org/InStock', 'nabestelling telt als beschikbaar (zoals is_in_stock())');
 
 $nosku = RR_SD_Builder::light_row_to_variant(['sku' => ''] + $row, 'g', $term);
-ok($nosku['sku'] === 'product-42', 'lege sku → product-ID');
+ok(!array_key_exists('sku', $nosku), 'lege sku → geen sku-veld (geen verzonnen product-ID)');
 
 $noprice = RR_SD_Builder::light_row_to_variant(['price' => ''] + $row, 'g', $term);
 ok(!isset($noprice['offers']), 'geen prijs → geen offers');
