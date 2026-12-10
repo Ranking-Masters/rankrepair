@@ -112,6 +112,23 @@ ok(!isset($p['merchantReturnDays']) && $p['returnFees'] === 'https://schema.org/
 opts(['rr_sd_return_enabled' => '1', 'rr_sd_return_countries' => 'NL', 'rr_sd_return_category' => 'not_permitted', 'rr_sd_return_fees' => 'free']);
 ok(RR_SD_Merchant::return_policy() === ['@type' => 'MerchantReturnPolicy', 'applicableCountry' => 'NL', 'returnPolicyCategory' => 'https://schema.org/MerchantReturnNotPermitted'], 'retour: geen retour → alleen land en soort');
 
+// refundType (optioneel)
+$base_ret = ['rr_sd_return_enabled' => '1', 'rr_sd_return_countries' => 'NL', 'rr_sd_return_category' => 'finite', 'rr_sd_return_days' => '14'];
+opts($base_ret);
+ok(!array_key_exists('refundType', RR_SD_Merchant::return_policy()), 'refundType leeg → niet uitgegeven');
+foreach (['full' => 'FullRefund', 'exchange' => 'ExchangeRefund', 'credit' => 'StoreCreditRefund'] as $k => $v) {
+    opts($base_ret + ['rr_sd_return_refund_type' => $k]);
+    ok(RR_SD_Merchant::return_policy()['refundType'] === "https://schema.org/$v", "refundType $k → $v");
+}
+opts($base_ret + ['rr_sd_return_refund_type' => 'full']);
+ok(rr_product()['offers']['hasMerchantReturnPolicy']['refundType'] === 'https://schema.org/FullRefund' && wc_product()['offers'][0]['hasMerchantReturnPolicy']['refundType'] === 'https://schema.org/FullRefund', 'refundType op het Product van RankRepair en van WooCommerce');
+opts($base_ret + ['rr_sd_return_refund_type' => 'onzin']);
+ok(!array_key_exists('refundType', RR_SD_Merchant::return_policy()), 'refundType met onbekende waarde → niet uitgegeven');
+opts(['rr_sd_return_enabled' => '1', 'rr_sd_return_countries' => 'NL', 'rr_sd_return_category' => 'not_permitted', 'rr_sd_return_refund_type' => 'full']);
+ok(!array_key_exists('refundType', RR_SD_Merchant::return_policy()), 'refundType niet bij "geen retour"');
+opts(['rr_sd_return_countries' => 'NL', 'rr_sd_return_category' => 'finite', 'rr_sd_return_days' => '14', 'rr_sd_return_refund_type' => 'full']);
+ok(RR_SD_Merchant::return_policy() === null, 'refundType ingevuld maar retour uit → niets');
+
 // ── 2. Verzending ──
 $ship = ['rr_sd_shipping_enabled' => '1', 'rr_sd_shipping_countries' => 'NL', 'rr_sd_shipping_cost' => '4,95', 'rr_sd_shipping_handling_min' => '0', 'rr_sd_shipping_handling_max' => '1', 'rr_sd_shipping_transit_min' => '1', 'rr_sd_shipping_transit_max' => '3'];
 opts($ship);
@@ -224,7 +241,7 @@ opts([]);
 // ── Instellingenvelden ──
 $fields = RR_SD_Merchant::settings_fields();
 $names  = array_column($fields, 'name');
-foreach (['rr_sd_return_enabled', 'rr_sd_shipping_enabled', 'rr_sd_brand_source', 'rr_sd_gtin_enabled', 'rr_sd_sku_drop_invalid'] as $n) {
+foreach (['rr_sd_return_enabled', 'rr_sd_return_refund_type', 'rr_sd_shipping_enabled', 'rr_sd_brand_source', 'rr_sd_gtin_enabled', 'rr_sd_sku_drop_invalid'] as $n) {
     $f = $fields[array_search($n, $names, true)];
     ok(in_array($f['default'], ['0', ''], true), "instelling $n staat standaard uit");
 }

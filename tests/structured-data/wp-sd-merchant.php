@@ -21,7 +21,7 @@ set_error_handler(function ($no, $str, $file, $line) use (&$notices) {
 });
 
 $set = function (array $opts) {
-    foreach (array_merge(['rr_sd_return_enabled', 'rr_sd_return_countries', 'rr_sd_return_category', 'rr_sd_return_days', 'rr_sd_return_fees', 'rr_sd_return_method',
+    foreach (array_merge(['rr_sd_return_enabled', 'rr_sd_return_countries', 'rr_sd_return_category', 'rr_sd_return_days', 'rr_sd_return_fees', 'rr_sd_return_method', 'rr_sd_return_refund_type',
         'rr_sd_shipping_enabled', 'rr_sd_shipping_source', 'rr_sd_shipping_countries', 'rr_sd_shipping_cost', 'rr_sd_shipping_free_from', 'rr_sd_shipping_handling_min',
         'rr_sd_shipping_handling_max', 'rr_sd_shipping_transit_min', 'rr_sd_shipping_transit_max', 'rr_sd_brand_source', 'rr_sd_brand_attribute', 'rr_sd_gtin_enabled',
         'rr_sd_sku_drop_invalid']) as $name) {
@@ -61,7 +61,7 @@ foreach ($ids as $id) {
 $ok($extra === 0, sprintf('alles uit: %d producten, geen retour/verzending/merk toegevoegd', count($ids)));
 
 // ── 2. Alles aan ──
-$set(['rr_sd_return_enabled' => '1', 'rr_sd_return_countries' => 'NL', 'rr_sd_return_category' => 'finite', 'rr_sd_return_days' => '14', 'rr_sd_return_fees' => 'customer', 'rr_sd_return_method' => 'mail',
+$set(['rr_sd_return_enabled' => '1', 'rr_sd_return_countries' => 'NL', 'rr_sd_return_category' => 'finite', 'rr_sd_return_days' => '14', 'rr_sd_return_fees' => 'customer', 'rr_sd_return_method' => 'mail', 'rr_sd_return_refund_type' => 'full',
       'rr_sd_shipping_enabled' => '1', 'rr_sd_shipping_source' => 'wc_zones', 'rr_sd_shipping_handling_min' => '1', 'rr_sd_shipping_handling_max' => '2', 'rr_sd_shipping_transit_min' => '1', 'rr_sd_shipping_transit_max' => '5',
       'rr_sd_brand_source' => 'organization', 'rr_sd_gtin_enabled' => '1', 'rr_sd_sku_drop_invalid' => '1']);
 $rules = RR_SD_Merchant::shipping_rules();
@@ -90,7 +90,7 @@ foreach ($ids as $id) {
 $ok($counts['rr'] > 0 && $counts['wc'] > 0, sprintf('alles aan: %d Products van RankRepair, %d van WooCommerce, %d offers met retourbeleid + verzending, merk overal; %d zonder prijs zonder Product', $counts['rr'], $counts['wc'], $counts['offers'], $counts['nop']));
 $ok($bad_sku === 0, 'ongeldige SKU weglaten aan: geen enkele ongeldige SKU in de schema');
 $org = $b->build_organization([]);
-$ok(($org['hasMerchantReturnPolicy']['merchantReturnDays'] ?? 0) === 14, 'retourbeleid op de Organization van RankRepair');
+$ok(($org['hasMerchantReturnPolicy']['merchantReturnDays'] ?? 0) === 14 && ($org['hasMerchantReturnPolicy']['refundType'] ?? '') === 'https://schema.org/FullRefund', 'retourbeleid (met refundType) op de Organization van RankRepair');
 
 // ── 3. SKU-lijst ──
 $bad = RR_SD_Merchant::invalid_skus();
@@ -102,7 +102,7 @@ $admins = get_users(['role' => 'administrator', 'number' => 1, 'fields' => 'ID']
 wp_set_current_user((int) ($admins[0] ?? 0));
 try {
     ob_start(); (new RR_Settings())->render(); $html = ob_get_clean();
-    $all = ['rr_sd_return_enabled', 'rr_sd_return_countries', 'rr_sd_return_category', 'rr_sd_return_days', 'rr_sd_return_fees', 'rr_sd_return_method', 'rr_sd_shipping_enabled', 'rr_sd_shipping_source',
+    $all = ['rr_sd_return_enabled', 'rr_sd_return_countries', 'rr_sd_return_category', 'rr_sd_return_days', 'rr_sd_return_fees', 'rr_sd_return_method', 'rr_sd_return_refund_type', 'rr_sd_shipping_enabled', 'rr_sd_shipping_source',
             'rr_sd_shipping_countries', 'rr_sd_shipping_cost', 'rr_sd_shipping_free_from', 'rr_sd_shipping_handling_min', 'rr_sd_shipping_transit_max', 'rr_sd_brand_source', 'rr_sd_brand_attribute', 'rr_sd_gtin_enabled', 'rr_sd_sku_drop_invalid'];
     $missing = array_filter($all, fn($n) => strpos($html, 'name="' . $n . '"') === false);
     $ok(!$missing && strpos($html, 'Productgegevens (Google)') !== false, 'instellingenscherm rendert met alle nieuwe velden' . ($missing ? ': mist ' . implode(', ', $missing) : ''));

@@ -23,6 +23,7 @@ class RR_SD_Merchant {
     const OPT_RETURN_DAYS      = 'rr_sd_return_days';
     const OPT_RETURN_FEES      = 'rr_sd_return_fees';
     const OPT_RETURN_METHOD    = 'rr_sd_return_method';
+    const OPT_RETURN_REFUND    = 'rr_sd_return_refund_type';
 
     // Verzending
     const OPT_SHIP_ENABLED      = 'rr_sd_shipping_enabled';
@@ -49,6 +50,11 @@ class RR_SD_Merchant {
     const RETURN_FEES = [
         'free'     => 'https://schema.org/FreeReturn',
         'customer' => 'https://schema.org/ReturnFeesCustomerResponsibility',
+    ];
+    const REFUND_TYPES = [
+        'full'     => 'https://schema.org/FullRefund',
+        'exchange' => 'https://schema.org/ExchangeRefund',
+        'credit'   => 'https://schema.org/StoreCreditRefund',
     ];
     const RETURN_METHODS = [
         'mail'  => ['https://schema.org/ReturnByMail'],
@@ -134,6 +140,9 @@ class RR_SD_Merchant {
             $m = self::RETURN_METHODS[$method];
             $policy['returnMethod'] = count($m) === 1 ? $m[0] : $m;
         }
+
+        $refund = self::opt(self::OPT_RETURN_REFUND);
+        if (isset(self::REFUND_TYPES[$refund])) $policy['refundType'] = self::REFUND_TYPES[$refund];
         return $policy;
     }
 
@@ -458,6 +467,9 @@ class RR_SD_Merchant {
             ['name' => self::OPT_RETURN_METHOD, 'label' => __('Retour: methode', 'rankrepair'), 'type' => 'select', 'default' => '',
              'options' => ['' => __('— niet opgeven —', 'rankrepair'), 'mail' => __('Per post', 'rankrepair'), 'store' => __('In de winkel', 'rankrepair'), 'both' => __('Per post en in de winkel', 'rankrepair')]],
 
+            ['name' => self::OPT_RETURN_REFUND, 'label' => __('Retour: soort terugbetaling', 'rankrepair'), 'type' => 'select', 'default' => '',
+             'options' => ['' => __('— niet opgeven —', 'rankrepair'), 'full' => __('Volledige terugbetaling', 'rankrepair'), 'exchange' => __('Omruilen', 'rankrepair'), 'credit' => __('Tegoed in de winkel', 'rankrepair')],
+             'description' => __('Optioneel (refundType). Niet gebruikt bij "Geen retour".', 'rankrepair')],
             ['name' => self::OPT_SHIP_ENABLED, 'label' => __('Verzending', 'rankrepair'), 'type' => 'select', 'default' => '0',
              'options' => $onoff(__('Uit', 'rankrepair'), __('Aan — shippingDetails in elke offer', 'rankrepair'))],
             ['name' => self::OPT_SHIP_SOURCE, 'label' => __('Verzending: bron tarief', 'rankrepair'), 'type' => 'select', 'default' => 'manual',
