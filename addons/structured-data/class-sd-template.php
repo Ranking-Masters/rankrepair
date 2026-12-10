@@ -225,8 +225,8 @@ class RR_SD_Template {
             'group_id'          => 'ProductGroup @id (URL + #productgroup)',
             'breadcrumb_id'     => 'BreadcrumbList @id (URL + #breadcrumbs)',
             'breadcrumb_items'  => '[ARRAY] BreadcrumbList itemListElement — auto opgebouwd uit hiërarchie',
-            'children_variants'      => '[ARRAY] sub-categorieën — basic (name/url/sku/image)',
-            'children_variants_rich' => '[ARRAY] sub-categorieën met volledige Offer + Shipping + Return policy',
+            'children_variants'      => '[ARRAY] altijd leeg (subcategorieën hebben geen prijs); de sleutel valt weg',
+            'children_variants_rich' => '[ARRAY] altijd leeg (subcategorieën hebben geen prijs); de sleutel valt weg',
             'product_variants'       => '[ARRAY] WooCommerce producten met prijs (voor L3 leaf-categorieën)',
 
             // Blog post / page placeholders
@@ -524,61 +524,15 @@ class RR_SD_Template {
         return $this->build_children_variants_internal($context, true);
     }
 
+    /**
+     * Subcategorieën als varianten. Een subcategorie heeft geen eigen prijs, dus elke variant zou
+     * een Product zonder offers zijn (keurt Google af), en een prijs van 0 of een verzonnen
+     * InStock is misleidend. Daarom altijd leeg: drop_empty_placeholders() haalt dan de hele
+     * sleutel weg, zodat er geen letterlijke {{children_variants}} in de JSON blijft staan.
+     * De placeholders blijven bestaan zodat bestaande templates geldig blijven.
+     */
     private function build_children_variants_internal(array $context, bool $rich): array {
-        $term = $context['term'] ?? null;
-        if (!$term || empty($term->term_id)) return [];
-
-        $children = get_terms([
-            'taxonomy'   => $term->taxonomy,
-            'parent'     => $term->term_id,
-            'hide_empty' => false,
-        ]);
-        if (is_wp_error($children) || empty($children)) return [];
-
-        $currency = function_exists('get_woocommerce_currency') ? get_woocommerce_currency() : 'EUR';
-        $country  = trim(get_option('rr_sd_org_country', 'NL')) ?: 'NL';
-        $valid_until = date('Y-12-31', strtotime('+2 years'));
-
-        $variants = [];
-        foreach ($children as $child) {
-            $thumb_id = (int) get_term_meta($child->term_id, 'thumbnail_id', true);
-            $img      = $thumb_id ? wp_get_attachment_image_url($thumb_id, 'medium') : '';
-            $url      = get_term_link($child);
-
-            $v = [
-                '@type'       => 'Product',
-                'name'        => $child->name,
-                'description' => wp_strip_all_tags($child->description ?: $child->name),
-                'url'         => $url,
-            ];
-            if ($img) $v['image'] = $img;
-
-            if ($rich) {
-                $v['offers'] = [
-                    '@type'           => 'Offer',
-                    'url'             => $url,
-                    'priceCurrency'   => $currency,
-                    'price'           => '0.00',
-                    'availability'    => 'https://schema.org/InStock',
-                    'priceValidUntil' => $valid_until,
-                    'shippingDetails' => [
-                        '@type' => 'OfferShippingDetails',
-                        'shippingDestination' => [
-                            '@type'          => 'DefinedRegion',
-                            'addressCountry' => $country,
-                        ],
-                    ],
-                    'hasMerchantReturnPolicy' => [
-                        '@type'                 => 'MerchantReturnPolicy',
-                        'applicableCountry'     => $country,
-                        'returnPolicyCategory'  => 'https://schema.org/MerchantReturnFiniteReturnWindow',
-                        'merchantReturnDays'    => 14,
-                    ],
-                ];
-            }
-            $variants[] = $v;
-        }
-        return $variants;
+        return [];
     }
 
     /**

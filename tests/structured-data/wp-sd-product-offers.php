@@ -47,10 +47,10 @@ foreach ($terms as $term) {
         $groups++;
         if ($bad_products($pg)) $ok(false, "ProductGroup {$term->slug}: variant zonder offers");
         if ($fake_sku($pg)) $ok(false, "ProductGroup {$term->slug}: verzonnen sku");
-        if (array_key_exists('hasVariant', $pg) && empty($pg['hasVariant'])) $ok(false, "ProductGroup {$term->slug}: lege hasVariant");
+        if (empty($pg['hasVariant'])) $ok(false, "ProductGroup {$term->slug}: zonder varianten toch uitgegeven");
     }
 }
-$ok($lists > 0 && $groups > 0, sprintf('%d categorieën: %d ItemLists, %d ProductGroups gecontroleerd, %d lijstitems zonder Product-node (subcategorieën + producten zonder prijs)', count($terms), $lists, $groups, $listitems));
+$ok($lists > 0 && $groups > 0, sprintf('%d categorieën: %d ItemLists, %d ProductGroups (alle met varianten), %d lijstitems zonder Product-node (subcategorieën + producten zonder prijs)', count($terms), $lists, $groups, $listitems));
 
 // ── 2. Productpagina's: met prijs Product, zonder prijs geen ──
 $ids = get_posts(['post_type' => 'product', 'post_status' => 'publish', 'posts_per_page' => -1, 'fields' => 'ids']);
@@ -79,6 +79,19 @@ foreach ($ids as $id) {
         $ok(strpos($json, '"sku"') === false && strpos($json, 'product-' . $id) === false, "template: product $id zonder sku → geen sku-veld");
         break;
     }
+}
+
+// ── 3b. Template {{children_variants}} / {{children_variants_rich}} op een categorie met subcategorieën ──
+foreach ($terms as $term) {
+    if (!get_terms(['taxonomy' => 'product_cat', 'parent' => $term->term_id, 'hide_empty' => false])) continue;
+    $link = get_term_link($term);
+    foreach (['children_variants', 'children_variants_rich'] as $ph) {
+        $json = $tpl->apply('{"@type":"ProductGroup","name":"Categorie","hasVariant":"{{' . $ph . '}}"}', ['type' => 'product_cat_l1', 'term_id' => $term->term_id, 'term' => $term, 'url' => $link]);
+        $d = json_decode($json, true);
+        $ok(is_array($d) && !array_key_exists('hasVariant', $d) && strpos($json, '{{') === false && strpos($json, '0.00') === false && strpos($json, 'InStock') === false,
+            "template {{{$ph}}} op {$term->slug}: sleutel weg, geen placeholder, geen €0/InStock");
+    }
+    break;
 }
 
 // ── 4. Instelling "Product van WooCommerce als basis" ──

@@ -372,15 +372,15 @@ class RR_SD_Builder {
             'hide_empty' => false,
         ]);
 
-        if (!is_wp_error($children) && !empty($children)) {
-            // Niet-leaf categorie: subcategorieën hebben geen prijs, dus geen Product-varianten
-            // (een Product zonder offers keurt Google af). De ProductGroup blijft, zonder hasVariant.
-            return $schema;
-        }
+        // Niet-leaf categorie: subcategorieën hebben geen prijs, dus geen Product-varianten (een
+        // Product zonder offers keurt Google af) en daarmee ook geen ProductGroup.
+        if (!is_wp_error($children) && !empty($children)) return null;
 
-        // Leaf categorie: echte WooCommerce-producten, alleen die met een prijs
+        // Leaf categorie: echte WooCommerce-producten, alleen die met een prijs. Blijft er geen
+        // enkele variant over, dan geen ProductGroup.
         $variants = self::variants_from_rows(self::light_products($term->slug, 50), $group_id, $term);
-        if ($variants) $schema['hasVariant'] = $variants;
+        if (!$variants) return null;
+        $schema['hasVariant'] = $variants;
         return $schema;
     }
 

@@ -138,13 +138,15 @@ ok(no_product_without_offers($pg), 'ProductGroup: geen variant zonder offers');
 
 $GLOBALS['t']['meta'] = [];
 $pg = $b->build_product_group(['term_id' => 7, 'term' => $term, 'url' => 'https://x.nl/collectie/']);
-ok($pg['@type'] === 'ProductGroup' && !array_key_exists('hasVariant', $pg), 'ProductGroup: niets met prijs over → geen hasVariant');
+ok($pg === null, 'ProductGroup: niets met prijs over → helemaal geen ProductGroup');
+
+$GLOBALS['t']['posts'] = []; $GLOBALS['t']['rows'] = [];
+ok($b->build_product_group(['term_id' => 7, 'term' => $term, 'url' => 'https://x.nl/collectie/']) === null, 'ProductGroup: categorie zonder producten → geen ProductGroup');
 
 // Niet-leaf: subcategorieën hebben geen prijs → geen hasVariant en geen slug als sku.
 $GLOBALS['t']['children'][7] = [(object) ['term_id' => 70, 'name' => 'Sub', 'slug' => 'sub', 'description' => '']];
 $pg = $b->build_product_group(['term_id' => 7, 'term' => $term, 'url' => 'https://x.nl/collectie/']);
-ok(!array_key_exists('hasVariant', $pg) && products_in($pg) === [], 'ProductGroup met subcategorieën: geen Product-varianten zonder prijs');
-ok(strpos(json_encode($pg), '"sku"') === false, 'ProductGroup met subcategorieën: geen slug als sku');
+ok($pg === null, 'ProductGroup met subcategorieën (geen prijzen): helemaal geen ProductGroup');
 
 // Template-placeholder {{product_variants}} gebruikt dezelfde regel.
 set_rows();
@@ -182,7 +184,23 @@ $GLOBALS['fake_wc']->structured_data = null;
 ok(RR_SD_Builder::wc_outputs_product() === false, 'geen WC_Structured_Data → WooCommerce geeft geen Product');
 $GLOBALS['t']['opts'] = [];
 
-// ── 4. Instellingenveld (alleen met WooCommerce) ──
+// ── 4. Template-placeholders {{children_variants}} en {{children_variants_rich}} ──
+function wp_json_encode($d, $f = 0) { return json_encode($d, $f); }
+require __DIR__ . '/../../addons/structured-data/class-sd-template.php';
+$tpl = (new ReflectionClass('RR_SD_Template'))->newInstanceWithoutConstructor();
+$GLOBALS['t']['children'][7] = [(object) ['term_id' => 70, 'name' => 'Sub', 'slug' => 'sub', 'description' => '']];
+foreach (['build_children_variants', 'build_children_variants_rich'] as $m) {
+    $rm = new ReflectionMethod('RR_SD_Template', $m);
+    if (PHP_VERSION_ID < 80100) $rm->setAccessible(true);
+    ok($rm->invoke($tpl, ['term' => $term, 'url' => 'https://x.nl/collectie/']) === [], "$m: categorie met subcategorieën → leeg (geen variant zonder prijs, geen €0, geen InStock)");
+}
+foreach (['children_variants', 'children_variants_rich'] as $ph) {
+    $json = '{"@type":"ProductGroup","name":"Collectie","hasVariant":"{{' . $ph . '}}"}';
+    $out  = RR_SD_Template::drop_empty_placeholders($json, [], [$ph => []]);
+    ok(json_decode($out, true) === ['@type' => 'ProductGroup', 'name' => 'Collectie'], "{{{$ph}}} leeg → sleutel valt weg, geen letterlijke placeholder");
+}
+
+// ── 5. Instellingenveld (alleen met WooCommerce) ──
 if (!class_exists('RR_Addon_Base')) { abstract class RR_Addon_Base { protected $slug; protected $name; protected $description; protected $icon; public function __construct() { $this->init(); } abstract protected function init(): void; } }
 class WooCommerce {}
 require __DIR__ . '/../../addons/structured-data/class-addon-structured-data.php';
