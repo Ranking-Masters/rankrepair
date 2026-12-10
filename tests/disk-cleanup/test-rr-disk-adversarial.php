@@ -21,10 +21,11 @@ function set_transient($k, $v, $t) { return true; }
 function delete_transient($k) { return true; }
 
 require __DIR__ . '/../../addons/disk-cleanup/class-rr-disk-cleanup.php';
+require __DIR__ . '/fake-content.inc.php';
 
 $fail = 0;
 function ok($cond, $msg) { global $fail; if (!$cond) { fwrite(STDERR, "FAIL: $msg\n"); $fail++; return; } echo "ok: $msg\n"; }
-function mk(string $abs, int $age_days) { @mkdir(dirname($abs), 0777, true); file_put_contents($abs, 'x'); touch($abs, time() - $age_days * 86400); return $abs; }
+function mk(string $abs, int $age_days) { @mkdir(dirname($abs), 0777, true); file_put_contents($abs, rr_fake_content($abs, 1)); touch($abs, time() - $age_days * 86400); return $abs; }
 $D = 86400;
 
 // ── Wat WEG mag (oud, op een bekende plek) ──
@@ -137,6 +138,44 @@ $GLOBALS['__ms'] = true; $GLOBALS['__main'] = false;
 ok(!RR_Disk_Cleanup::cleanup_enabled() && RR_Disk_Cleanup::run() === [], 'multisite subsite: opruimen uit, run doet niets');
 ok(file_exists("$tmp/wp-content/updraft/backup_ms-db.gz"), 'multisite subsite: niets verwijderd');
 $GLOBALS['__ms'] = false;
+
+// ── Inhoudscontrole: naam klopt, inhoud niet → blijft staan ──
+function mkraw(string $abs, string $inhoud, int $age_days) { @mkdir(dirname($abs), 0777, true); file_put_contents($abs, $inhoud); touch($abs, time() - $age_days * 86400); return $abs; }
+$nep = [
+    'zip met tekst'             => mkraw("$tmp/wp-content/wpvivid_backup/nep.zip", 'gewoon tekst', 60),
+    'gz is eigenlijk php'       => mkraw("$tmp/wp-content/updraft/backup_nep-db.gz", "<?php echo 1;", 60),
+    'sql met php erin'          => mkraw("$tmp/nep.sql", "-- dump\n<?php system('x');", 60),
+    'sql is binair'             => mkraw("$tmp/wp-content/binair.sql", "\x00\x01\x02CREATE", 60),
+    'sql is html'               => mkraw("$tmp/pagina.sql", "<html><body>hoi</body></html>", 60),
+    'lege sql'                  => mkraw("$tmp/leeg.sql", '', 60),
+    'wpress is zip'             => mkraw("$tmp/wp-content/ai1wm-backups/nep.wpress", "PK\x03\x04xxxxxxxx", 60),
+    'tar.gz is zip'             => mkraw("$tmp/wp-content/uploads/backwpup-ab12-backups/nep.tar.gz", "PK\x03\x04xxx", 60),
+    'updraft versleuteld'       => mkraw("$tmp/wp-content/updraft/backup_x-db.gz.crypt", random_bytes(64), 60),
+    'updraft zonder extensie'   => mkraw("$tmp/wp-content/updraft/backup_x-db", "\x1f\x8bxxxx", 60),
+    'nul-bytes (sparse)'        => mkraw("$tmp/wp-content/backups-dup-lite/nul.zip", str_repeat("\0", 600), 60),
+];
+$echt = [
+    'echte gzip'                => mkraw("$tmp/wp-content/updraft/backup_echt-db.gz", gzencode('CREATE TABLE x (id int);'), 60),
+    'sql met BOM'               => mkraw("$tmp/bom.sql", "\xEF\xBB\xBF/*!40101 SET NAMES utf8 */;", 60),
+    'sql CREATE'                => mkraw("$tmp/wp-content/create.sql", "\n\n  create table wp_x (id int);", 60),
+    'claude-backups php-kopie'  => mkraw("$tmp/claude-backups/kopie/functions.php", "<?php // kopie", 60),
+];
+$seen = (array) $GLOBALS['__opts']['rr_disk_seen'];
+foreach (array_merge($nep, $echt) as $abs) $seen[RR_Disk_Cleanup::seen_key(substr($abs, strlen($tmp) + 1), filemtime($abs))] = time() - 900 * $D;
+$GLOBALS['__opts']['rr_disk_seen'] = $seen;
+$GLOBALS['__opts']['rr_disk_last_cleanup_run'] = time() - 3600;
+$r = RR_Disk_Cleanup::cleanup();
+foreach ($nep as $naam => $abs) ok(file_exists($abs), "inhoud: blijft staan: $naam");
+foreach ($echt as $naam => $abs) ok(!file_exists($abs), "inhoud: echte backup wel weg: $naam");
+$fb = new ReflectionMethod('RR_Disk_Cleanup', 'find_backups'); $fb->setAccessible(true);
+$rij = null;
+foreach ($fb->invoke(null, time()) as $it) if ($it['path'] === 'wp-content/wpvivid_backup/nep.zip') $rij = $it;
+ok($rij !== null && $rij['content_ok'] === false && $rij['due'] === false, 'inhoud: in het overzicht staat hij als "geen backup", niet als "gaat weg"');
+
+// Inhoud wordt vlak vóór het verwijderen nog eens gelezen (niet alleen bij het scannen).
+ok(RR_Disk_Cleanup::content_ok('wp-content/x.sql', 'sql-dump', "-- dump") && !RR_Disk_Cleanup::content_ok('wp-content/x.sql', 'sql-dump', "<?php"), 'content_ok: sql');
+ok(!RR_Disk_Cleanup::content_ok('wp-content/updraft/backup_x.crypt', 'updraftplus', random_bytes(32)), 'content_ok: onbekend formaat = blijft');
+ok(RR_Disk_Cleanup::content_ok('claude-backups/a.txt', 'claude-backups', ''), 'content_ok: eigen claude-backups-map uitgezonderd');
 
 // Uit-schakelaar in wp-config: niets.
 mk("$tmp/wp-content/updraft/backup_2-db.gz", 60);

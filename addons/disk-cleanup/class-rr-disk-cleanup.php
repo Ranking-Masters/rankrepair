@@ -167,6 +167,78 @@ class RR_Disk_Cleanup {
     }
 
     /**
+     * Tweede, onafhankelijke controle: is de inhoud echt wat de naam zegt?
+     * Een .zip moet met een zip-handtekening beginnen, een .gz met gzip, een .sql met
+     * SQL-tekst, enzovoort. Past het niet (of kennen we het formaat niet, zoals versleutelde
+     * UpdraftPlus-bestanden), dan blijft het bestand staan. Alleen de eigen map
+     * claude-backups/ is uitgezonderd: daar staan kopieën van sitebestanden, en die map
+     * bestaat alleen voor onze eigen backups.
+     * $head = de eerste bytes van het bestand (minstens 512).
+     */
+    public static function content_ok( string $rel, string $rule, string $head ): bool {
+        if ( $rule === 'claude-backups' ) {
+            return true;
+        }
+        $want = self::expected_kind( $rel );
+        return $want !== null && self::content_kind( $head, $want );
+    }
+
+    /** Welk formaat verwachten we op grond van de bestandsnaam? null = onbekend, niet aankomen. */
+    public static function expected_kind( string $rel ): ?string {
+        $b = strtolower( basename( str_replace( '\\', '/', $rel ) ) );
+        $map = [
+            '.tar.gz' => 'gzip', '.tar.bz2' => 'bzip2', '.sql.gz' => 'gzip', '.sql.zip' => 'zip',
+            '.tgz' => 'gzip', '.gz' => 'gzip', '.zip' => 'zip', '.tar' => 'tar', '.sql' => 'sql',
+            '.wpress' => 'wpress', '.daf' => 'daf',
+        ];
+        foreach ( $map as $ext => $kind ) {
+            if ( substr( $b, -strlen( $ext ) ) === $ext ) {
+                return $kind;
+            }
+        }
+        return null;
+    }
+
+    /** Klopt de handtekening aan het begin van het bestand met het verwachte formaat? */
+    public static function content_kind( string $head, string $want ): bool {
+        switch ( $want ) {
+            case 'zip':
+                return strncmp( $head, "PK\x03\x04", 4 ) === 0 || strncmp( $head, "PK\x05\x06", 4 ) === 0;
+            case 'gzip':
+                return strncmp( $head, "\x1f\x8b", 2 ) === 0;
+            case 'bzip2':
+                return strncmp( $head, 'BZh', 3 ) === 0;
+            case 'tar':
+                return substr( $head, 257, 5 ) === 'ustar';
+            case 'daf':
+                return strncmp( $head, '<A>', 3 ) === 0;
+            case 'wpress':
+                // Eerste blok: bestandsnaam (255 bytes, aangevuld met NUL), daarna grootte in cijfers.
+                return strlen( $head ) >= 269
+                    && (bool) preg_match( '#^[\x20-\x7e]{1,254}\x00+$#D', substr( $head, 0, 255 ) )
+                    && (bool) preg_match( '#^[0-9]{1,14}\x00*$#D', substr( $head, 255, 14 ) );
+            case 'sql':
+                if ( $head === '' || strpos( $head, "\x00" ) !== false || stripos( $head, '<?php' ) !== false ) {
+                    return false;
+                }
+                $t = ltrim( preg_replace( '#^\xEF\xBB\xBF#', '', $head ) );
+                return (bool) preg_match( '#^(--|/\*|\#|(CREATE|INSERT|DROP|SET|LOCK|USE|START\s+TRANSACTION)\b)#i', $t );
+        }
+        return false;
+    }
+
+    /** De eerste 512 bytes van een bestand ('' als dat niet lukt). */
+    public static function read_head( string $abs ): string {
+        $h = @fopen( $abs, 'rb' );
+        if ( ! $h ) {
+            return '';
+        }
+        $head = (string) @fread( $h, 512 );
+        fclose( $h );
+        return $head;
+    }
+
+    /**
      * Uit een lijst gevonden bestanden de backups halen.
      * $files: [ ['path' => rel, 'bytes' => int, 'mtime' => int, 'link' => bool], ... ]
      * $seen:  [ pad => eerste keer gezien ] of null (dan telt alleen de bestandsdatum).
@@ -516,7 +588,16 @@ class RR_Disk_Cleanup {
         $seen = self::update_seen( (array) get_option( self::OPT_SEEN, [] ), $paths, $now );
         update_option( self::OPT_SEEN, $seen, false );
         $keep = self::clean_keep( (array) get_option( self::OPT_KEEP, [] ) );
-        return self::classify( $files, $now, self::MAX_AGE_DAYS, $seen, self::cleanup_enabled() ? self::cleanup_since() : 0, $keep );
+        $out  = self::classify( $files, $now, self::MAX_AGE_DAYS, $seen, self::cleanup_enabled() ? self::cleanup_since() : 0, $keep );
+        $root = self::root();
+        foreach ( $out as &$b ) {
+            $b['content_ok'] = self::content_ok( $b['path'], $b['rule'], self::read_head( $root . '/' . $b['path'] ) );
+            if ( ! $b['content_ok'] ) {
+                $b['due'] = false;
+            }
+        }
+        unset( $b );
+        return $out;
     }
 
     public static function measure(): array {
@@ -613,6 +694,10 @@ class RR_Disk_Cleanup {
                 continue;
             }
             if ( $now - (int) @filemtime( $real ) <= self::MAX_AGE_DAYS * 86400 ) {
+                continue;
+            }
+            // Inhoud vlak voor het verwijderen nog eens nakijken: is het echt een backup?
+            if ( ! self::content_ok( $b['path'], $b['rule'], self::read_head( $real ) ) ) {
                 continue;
             }
             if ( @unlink( $real ) ) {
@@ -796,11 +881,13 @@ class RR_Disk_Cleanup {
                 echo '<tr><td><code>' . esc_html( (string) $it['path'] ) . '</code></td><td>' . esc_html( (string) $it['rule'] ) . '</td><td>' . esc_html( self::fmt( (int) $it['bytes'] ) ) . '</td><td>' . esc_html( sprintf( __( '%d dagen', 'rankrepair' ), (int) $it['age_days'] ) ) . '</td><td>'
                     . ( $kept
                         ? '<strong>' . esc_html__( 'bewaard — wordt nooit verwijderd', 'rankrepair' ) . '</strong>'
+                        : ( isset( $it['content_ok'] ) && ! $it['content_ok']
+                        ? esc_html__( 'blijft staan — inhoud lijkt geen backup', 'rankrepair' )
                         : ( $due
                             ? esc_html( $on ? __( 'gaat weg', 'rankrepair' ) : __( 'zou weg gaan', 'rankrepair' ) )
                             : ( ! empty( $it['due_at'] )
                                 ? esc_html( sprintf( __( 'blijft tot %s', 'rankrepair' ), date_i18n( 'j F', (int) $it['due_at'] ) ) )
-                                : esc_html__( 'blijft (te nieuw)', 'rankrepair' ) ) ) )
+                                : esc_html__( 'blijft (te nieuw)', 'rankrepair' ) ) ) ) )
                     . '</td><td>' . self::keep_button( (string) $it['path'], $kept ) . '</td></tr>';
             }
             echo '</tbody></table>';
