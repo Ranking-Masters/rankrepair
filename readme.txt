@@ -4,7 +4,7 @@ Tags: seo, meta titles, meta descriptions, pagespeed, optimization
 Requires at least: 5.8
 Tested up to: 6.7
 Requires PHP: 7.4
-Stable tag: 1.9.15
+Stable tag: 1.9.16
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -60,6 +60,13 @@ Ga naar de Google Cloud Console, maak een project aan en activeer de PageSpeed I
 Ja! RankRepair is modulair opgebouwd. Je kunt eenvoudig nieuwe add-ons toevoegen door de RR_Addon_Base class te extenden.
 
 == Changelog ==
+
+= 1.9.16 =
+* Structured data: nooit meer een Product zonder offers (Search Console: "'offers', 'review' of 'aggregateRating' moet zijn gespecificeerd" en "'hasVariant.offers', …"). Een product zonder prijs wordt in de ItemList een gewoon lijstitem; varianten zonder prijs vallen weg uit de ProductGroup, en zonder varianten komt er geen ProductGroup; op een productpagina zonder prijs geeft RankRepair geen Product.
+* Geen verzonnen SKU meer ('product-ID' of categorieslug): alleen een echte WooCommerce-SKU. {{children_variants}} en {{children_variants_rich}} zijn altijd leeg (geen €0 of verzonnen InStock meer); de sleutel valt weg.
+* Nieuwe instelling "Product van WooCommerce als basis" (standaard uit): geen eigen Product als WooCommerce er al een uitgeeft, dus geen tegenstrijdige voorraad meer.
+* Nieuwe sectie "Productgegevens (Google)" (alleen met WooCommerce, alles standaard uit): retourbeleid (ook op de Organization), verzending (handmatig of uit eenduidige WooCommerce-verzendzones), merk, GTIN en optioneel ongeldige SKU's weglaten. Aanvullingen op het Product van RankRepair én van WooCommerce; wat er al staat blijft staan. Een leeg veld geeft niets.
+* Structured Data → Product: lijst met producten waarvan de SKU een spatie, niet-ASCII-teken, streepje aan het eind of meer dan 50 tekens heeft, met links. SKU's worden nooit automatisch aangepast.
 
 = 1.9.15 =
 * Nieuwe add-on "Schijfruimte & backups": meet hoeveel ruimte de site gebruikt (balk: site / backups / vrij) en mailt dev@rankingmasters.nl bij 50% van het pakket.
