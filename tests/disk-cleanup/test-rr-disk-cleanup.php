@@ -18,6 +18,7 @@ function set_transient($k, $v, $t) { return true; }
 function delete_transient($k) { return true; }
 
 require __DIR__ . '/../../addons/disk-cleanup/class-rr-disk-cleanup.php';
+require __DIR__ . '/fake-content.inc.php';
 
 $fail = 0;
 function ok($cond, $msg) {
@@ -96,7 +97,7 @@ ok(!RR_Disk_Cleanup::is_backup_table('wp_oldposts'), 'tabel: oldposts niet');
 function mk($rel, $age_days, $bytes = 10) {
     $f = ABSPATH . $rel;
     @mkdir(dirname($f), 0777, true);
-    file_put_contents($f, str_repeat('x', $bytes));
+    file_put_contents($f, rr_fake_content($rel, $bytes));
     touch($f, time() - $age_days * 86400);
     return $f;
 }
