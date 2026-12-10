@@ -754,7 +754,7 @@ class RR_SD_Scanner {
         if ($type !== 'home' && !$has('BreadcrumbList') && get_option('rr_sd_schema_breadcrumb', '1') === '1') {
             $out[] = ['type' => 'BreadcrumbList', 'note' => __('auto uit URL-hiërarchie', 'rankrepair')];
         }
-        if ($type === 'product' && !$has('Product') && get_option('rr_sd_schema_product', '1') === '1') {
+        if ($type === 'product' && !$has('Product') && get_option('rr_sd_schema_product', '1') === '1' && !RR_SD_Builder::skip_product_for_wc()) {
             $out[] = ['type' => 'Product + Offer', 'note' => __('uit WooCommerce data', 'rankrepair')];
         }
         if ($type === 'product_cat' && !$has('ProductGroup') && !$has('ItemList') && get_option('rr_sd_schema_productgroup', '1') === '1') {

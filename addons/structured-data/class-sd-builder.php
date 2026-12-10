@@ -275,6 +275,29 @@ class RR_SD_Builder {
         ];
     }
 
+    /** Optienaam: geen eigen Product op productpagina's als WooCommerce er al een uitgeeft. */
+    const OPTION_SKIP_PRODUCT_WHEN_WC = 'rr_sd_skip_product_when_wc';
+
+    /**
+     * Geeft WooCommerce op productpagina's zijn eigen Product (@id …#product) uit? WooCommerce bouwt
+     * die in WC_Structured_Data::generate_product_data() op de hook woocommerce_single_product_summary;
+     * een thema of plugin die die hook weghaalt, zet het Product van WooCommerce uit.
+     */
+    public static function wc_outputs_product(): bool {
+        if (!function_exists('WC')) return false;
+        $wc = WC();
+        if (!is_object($wc) || empty($wc->structured_data) || !is_object($wc->structured_data)) return false;
+        return has_action('woocommerce_single_product_summary', [$wc->structured_data, 'generate_product_data']) !== false;
+    }
+
+    /**
+     * Moet RankRepair zijn eigen Product weglaten? Alleen met de instelling aan (standaard uit, zodat er
+     * na een update niets verandert) én als WooCommerce zelf een Product uitgeeft.
+     */
+    public static function skip_product_for_wc(): bool {
+        return get_option(self::OPTION_SKIP_PRODUCT_WHEN_WC, '0') === '1' && self::wc_outputs_product();
+    }
+
     public function build_product(array $context): ?array {
         if (empty($context['post_id']) || !function_exists('wc_get_product')) return null;
         $product = wc_get_product($context['post_id']);
@@ -282,6 +305,11 @@ class RR_SD_Builder {
 
         $img_ids = array_filter(array_merge([$product->get_image_id()], $product->get_gallery_image_ids() ?: []));
         $images  = array_values(array_filter(array_map(fn($id) => wp_get_attachment_url($id), $img_ids)));
+
+        // Geen prijs → geen Product. Google wil bij een Product offers, review of aggregateRating;
+        // een verzonnen prijs of voorraad zou misleidend zijn.
+        $price = $product->get_price();
+        if (!self::has_price($price)) return null;
 
         $schema = [
             '@type'       => 'Product',
@@ -296,20 +324,17 @@ class RR_SD_Builder {
         if (!empty($cats)) $schema['category'] = $cats[0];
 
         // Offer
-        $price = $product->get_price();
-        if ($price !== '' && $price !== null) {
-            $currency = function_exists('get_woocommerce_currency') ? get_woocommerce_currency() : 'EUR';
-            $schema['offers'] = [
-                '@type'         => 'Offer',
-                'url'           => $context['url'],
-                'price'         => (string) $price,
-                'priceCurrency' => $currency,
-                'availability'  => $product->is_in_stock()
-                    ? 'https://schema.org/InStock'
-                    : 'https://schema.org/OutOfStock',
-                'seller'        => ['@id' => home_url('/') . '#organization'],
-            ];
-        }
+        $currency = function_exists('get_woocommerce_currency') ? get_woocommerce_currency() : 'EUR';
+        $schema['offers'] = [
+            '@type'         => 'Offer',
+            'url'           => $context['url'],
+            'price'         => (string) $price,
+            'priceCurrency' => $currency,
+            'availability'  => $product->is_in_stock()
+                ? 'https://schema.org/InStock'
+                : 'https://schema.org/OutOfStock',
+            'seller'        => ['@id' => home_url('/') . '#organization'],
+        ];
 
         // AggregateRating uit WC reviews
         if ($product->get_review_count() > 0 && $product->get_average_rating() > 0) {
@@ -347,34 +372,35 @@ class RR_SD_Builder {
             'hide_empty' => false,
         ]);
 
-        if (!is_wp_error($children) && !empty($children)) {
-            // Niet-leaf categorie: kinderen als ProductGroup-variants
-            $schema['hasVariant'] = array_values(array_map(function($child) {
-                $thumb_id = function_exists('get_term_meta') ? (int) get_term_meta($child->term_id, 'thumbnail_id', true) : 0;
-                $img      = $thumb_id ? wp_get_attachment_image_url($thumb_id, 'medium') : '';
-                $variant = [
-                    '@type'       => 'Product',
-                    'name'        => $child->name,
-                    'description' => wp_strip_all_tags($child->description ?: $child->name),
-                    'url'         => get_term_link($child),
-                    'sku'         => $child->slug,
-                ];
-                if ($img) $variant['image'] = $img;
-                return $variant;
-            }, $children));
-            return $schema;
-        }
+        // Niet-leaf categorie: subcategorieën hebben geen prijs, dus geen Product-varianten (een
+        // Product zonder offers keurt Google af) en daarmee ook geen ProductGroup.
+        if (!is_wp_error($children) && !empty($children)) return null;
 
-        // Leaf categorie: haal echte WooCommerce producten op met prijzen
-        $rows = self::light_products($term->slug, 50);
-        if (empty($rows)) return $schema;
-
-        $variants = [];
-        foreach ($rows as $row) {
-            $variants[] = self::light_row_to_variant($row, $group_id, $term);
-        }
+        // Leaf categorie: echte WooCommerce-producten, alleen die met een prijs. Blijft er geen
+        // enkele variant over, dan geen ProductGroup.
+        $variants = self::variants_from_rows(self::light_products($term->slug, 50), $group_id, $term);
+        if (!$variants) return null;
         $schema['hasVariant'] = $variants;
         return $schema;
+    }
+
+    /** Heeft een product een prijs? '0' telt mee (gratis), leeg of null niet. */
+    public static function has_price($price): bool {
+        return $price !== '' && $price !== null && $price !== false && is_numeric($price);
+    }
+
+    /**
+     * Product-varianten voor een ProductGroup uit rijen van light_products(). Rijen zonder prijs
+     * worden overgeslagen: een variant zonder offers geeft in Search Console de fout
+     * "'hasVariant.offers', 'review' of 'aggregateRating' moet zijn gespecificeerd".
+     */
+    public static function variants_from_rows(array $rows, string $group_id, $group_term): array {
+        $variants = [];
+        foreach ($rows as $row) {
+            if (!self::has_price($row['price'] ?? '')) continue;
+            $variants[] = self::light_row_to_variant($row, $group_id, $group_term);
+        }
+        return $variants;
     }
 
     /**
@@ -404,6 +430,15 @@ class RR_SD_Builder {
         return ['@type' => 'ItemList', 'numberOfItems' => count($elements), 'itemListElement' => $elements];
     }
 
+    /**
+     * Lijstitem voor een productrij: met prijs een Product-node, zonder prijs een gewoon ListItem
+     * met alleen url en naam (een Product zonder offers keurt Google af).
+     */
+    public static function list_entry_from_row(array $row): array {
+        if (self::has_price($row['price'] ?? '')) return ['product' => self::product_item_from_row($row)];
+        return ['url' => (string) ($row['url'] ?? ''), 'name' => (string) ($row['name'] ?? '')];
+    }
+
     /** Product-node voor in een lijst: zoals een variant, maar zonder verwijzing naar een ProductGroup. */
     public static function product_item_from_row(array $row): array {
         $product = self::light_row_to_variant($row, '', (object) ['name' => '', 'slug' => '']);
@@ -430,7 +465,7 @@ class RR_SD_Builder {
             return self::item_list_from_entries($entries);
         }
         foreach (self::light_products((string) $term->slug, $limit) as $row) {
-            $entries[] = ['product' => self::product_item_from_row($row)];
+            $entries[] = self::list_entry_from_row($row);
         }
         return self::item_list_from_entries($entries);
     }
@@ -504,9 +539,10 @@ class RR_SD_Builder {
             '@type'       => 'Product',
             'name'        => $row['name'],
             'description' => wp_strip_all_tags($row['excerpt'] ?: $row['name']),
-            'sku'         => $row['sku'] ?: 'product-' . $row['id'],
             'url'         => $row['url'],
         ];
+        // Alleen een echte WooCommerce-SKU; geen verzonnen waarde.
+        if ((string) ($row['sku'] ?? '') !== '') $variant['sku'] = (string) $row['sku'];
         if ($image) $variant['image'] = $image;
 
         $variant['isVariantOf'] = [
@@ -516,7 +552,7 @@ class RR_SD_Builder {
             'productGroupID' => $group_term->slug,
         ];
 
-        if ($row['price'] !== '' && $row['price'] !== null) {
+        if (self::has_price($row['price'] ?? '')) {
             $currency = function_exists('get_woocommerce_currency') ? get_woocommerce_currency() : 'EUR';
             $variant['offers'] = [
                 '@type'           => 'Offer',
@@ -546,9 +582,9 @@ class RR_SD_Builder {
             '@type'       => 'Product',
             'name'        => $product->get_name(),
             'description' => wp_strip_all_tags($product->get_short_description() ?: $product->get_name()),
-            'sku'         => $product->get_sku() ?: 'product-' . $product->get_id(),
             'url'         => $url,
         ];
+        if ($product->get_sku()) $variant['sku'] = $product->get_sku();
         if ($image) $variant['image'] = $image;
 
         $variant['isVariantOf'] = [
@@ -560,7 +596,7 @@ class RR_SD_Builder {
 
         // Prijs + voorraadstatus
         $price = $product->get_price();
-        if ($price !== '' && $price !== null) {
+        if (self::has_price($price)) {
             $currency = function_exists('get_woocommerce_currency') ? get_woocommerce_currency() : 'EUR';
             $variant['offers'] = [
                 '@type'           => 'Offer',

@@ -281,6 +281,17 @@ class RR_Addon_Structured_Data extends RR_Addon_Base {
                 ],
                 'description' => __('Haalt de losse BreadcrumbList-JSON-LD van WooCommerce weg, bijvoorbeeld als Yoast er al een uitgeeft. De zichtbare broodkruimel blijft staan. Alleen dit schemablok verdwijnt; de BreadcrumbList van Yoast of van RankRepair blijft zoals die was. Zet dit niet aan als je SEO-plugin geen eigen BreadcrumbList uitgeeft, want dan heeft de pagina er geen meer.', 'rankrepair'),
             ];
+            $sections[$last]['fields'][] = [
+                'name'        => RR_SD_Builder::OPTION_SKIP_PRODUCT_WHEN_WC,
+                'label'       => __('Product van WooCommerce als basis', 'rankrepair'),
+                'type'        => 'select',
+                'default'     => '0',
+                'options'     => [
+                    '0' => __('Uit — RankRepair geeft op productpagina\'s ook een eigen Product uit', 'rankrepair'),
+                    '1' => __('Aan — geen eigen Product als WooCommerce er al een uitgeeft', 'rankrepair'),
+                ],
+                'description' => __('WooCommerce geeft op productpagina\'s zelf een Product uit (met @id …#product), met prijs en de echte voorraadstatus, ook "nabestelling". Met deze instelling aan laat RankRepair zijn eigen Product dan weg, zodat er geen tweede Product met andere gegevens op de pagina staat. Geeft WooCommerce geen Product uit, dan blijft RankRepair het doen.', 'rankrepair'),
+            ];
         }
         return $sections;
     }
@@ -387,7 +398,7 @@ class RR_Addon_Structured_Data extends RR_Addon_Base {
         }
 
         // Product — WooCommerce single product
-        if ($context['type'] === 'product' && get_option('rr_sd_schema_product', '1') === '1' && empty($covered_types['Product'])) {
+        if ($context['type'] === 'product' && get_option('rr_sd_schema_product', '1') === '1' && empty($covered_types['Product']) && !RR_SD_Builder::skip_product_for_wc()) {
             $product = $builder->build_product($context);
             if ($product) $graph[] = RR_SD_Builder::drop_empty_values($product);
         }
