@@ -4,7 +4,7 @@ Tags: seo, meta titles, meta descriptions, pagespeed, optimization
 Requires at least: 5.8
 Tested up to: 6.7
 Requires PHP: 7.4
-Stable tag: 1.9.16
+Stable tag: 1.9.17
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -60,6 +60,10 @@ Ga naar de Google Cloud Console, maak een project aan en activeer de PageSpeed I
 Ja! RankRepair is modulair opgebouwd. Je kunt eenvoudig nieuwe add-ons toevoegen door de RR_Addon_Base class te extenden.
 
 == Changelog ==
+
+= 1.9.17 =
+* Nieuwe route `GET rankrepair/v1/products` voor de productdata-audit in Level 4: sku, gtin, titel, url, prijs, actieprijs, voorraad en het moment waarop de winkel het product wijzigde. Varianten krijgen een eigen regel met `variant_van`. Gepagineerd (standaard 100, maximaal 500) en dezelfde Bearer-controle als de andere agent-routes.
+* Alleen lezen en alleen productgegevens: geen bestellingen, geen klanten. Een leeg veld blijft leeg — er wordt niets afgeleid of aangevuld. Zonder WooCommerce geeft de route `ondersteund: false`, wat iets anders is dan een winkel zonder producten.
 
 = 1.9.16 =
 * Structured data: nooit meer een Product zonder offers (Search Console: "'offers', 'review' of 'aggregateRating' moet zijn gespecificeerd" en "'hasVariant.offers', …"). Een product zonder prijs wordt in de ItemList een gewoon lijstitem; varianten zonder prijs vallen weg uit de ProductGroup, en zonder varianten komt er geen ProductGroup; op een productpagina zonder prijs geeft RankRepair geen Product.
