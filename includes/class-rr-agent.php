@@ -6,7 +6,7 @@
  *  - genereren en bewaren van site_id + api_key
  *  - registreren bij Level 4 na plugin-activatie
  *  - 6-uurlijkse heartbeat (versies + plugin/theme/core inventory) via WP-cron
- *  - WP REST endpoints voor inkomende commando's (sync, run-update, visual-check)
+ *  - WP REST endpoints voor inkomende commando's (sync, run-update, visual-check, products)
  *  - admin-tab "Level 4 koppeling" onder RankRepair
  *
  * Level 4 URL via `define('RR_LEVEL4_URL', '...');` in wp-config.php.
@@ -376,6 +376,14 @@ class RR_Agent {
             'permission_callback' => [ $this, 'rest_permission' ],
         ] );
 
+        // Productdata uit de winkel zelf, voor de productdata-audit in Level 4. GET en niet
+        // POST: dit leest alleen, en de pagina's komen als queryparameter binnen.
+        register_rest_route( 'rankrepair/v1', '/products', [
+            'methods'  => 'GET',
+            'callback' => [ $this, 'rest_products' ],
+            'permission_callback' => [ $this, 'rest_permission' ],
+        ] );
+
         register_rest_route( 'rankrepair/v1', '/rotate-key', [
             'methods'  => 'POST',
             'callback' => [ $this, 'rest_rotate_key' ],
@@ -394,6 +402,54 @@ class RR_Agent {
         update_option( self::OPT_API_KEY, $new, false );
         update_option( self::OPT_API_KEY_ROTATED, time(), false );
         return new WP_REST_Response( [ 'ok' => true ], 200 );
+    }
+
+    /**
+     * Productdata zoals de winkel hem kent: sku, gtin, prijs, voorraad, titel, url.
+     *
+     * De feed die wij vandaag lezen is al een afgeleide — Channable trekt uit deze winkel
+     * en past regels toe. Wat hier uitkomt is de bovenste laag, waartegen de rest zich laat
+     * meten: producten die de feed niet haalt, titels die onderweg veranderen, en een prijs
+     * van dít moment in plaats van die van de laatste feedbouw.
+     *
+     * Alleen lezen, en alleen producten: geen bestellingen, geen klanten.
+     *
+     * `ondersteund: false` is iets anders dan nul producten. Het eerste betekent dat hier
+     * geen winkel draait die wij kennen; het tweede dat de winkel leeg is. Dat verschil moet
+     * aan de andere kant zichtbaar blijven, anders leest "geen producten" als een bevinding.
+     */
+    public function rest_products( WP_REST_Request $req ): WP_REST_Response {
+        require_once RR_PLUGIN_DIR . 'includes/class-rr-productdata.php';
+
+        if ( ! RR_Productdata::ondersteund() ) {
+            return new WP_REST_Response( [
+                'ondersteund' => false,
+                'platform'    => RR_Productdata::platform(),
+                'reden'       => 'geen ondersteunde winkelsoftware op deze site',
+                'producten'   => [],
+            ], 200 );
+        }
+
+        $pagina     = max( 1, (int) $req->get_param( 'page' ) ?: 1 );
+        $per_pagina = (int) $req->get_param( 'per_page' ) ?: RR_Productdata::STANDAARD_PER_PAGINA;
+
+        $gestart   = microtime( true );
+        $producten = RR_Productdata::verzamel( $pagina, $per_pagina );
+        $totaal    = RR_Productdata::tel();
+
+        return new WP_REST_Response( [
+            'ondersteund'            => true,
+            'platform'               => RR_Productdata::platform(),
+            'site_url'               => home_url(),
+            'gemeten_op'             => gmdate( 'c' ),
+            'markup_door_rankrepair' => RR_Productdata::markup_door_rankrepair(),
+            'pagina'                 => $pagina,
+            'per_pagina'             => min( RR_Productdata::MAX_PER_PAGINA, max( 1, $per_pagina ) ),
+            'totaal_producten'       => $totaal,
+            'aantal'                 => count( $producten ),
+            'duur_ms'                => (int) round( ( microtime( true ) - $gestart ) * 1000 ),
+            'producten'              => $producten,
+        ], 200 );
     }
 
     public function rest_permission( WP_REST_Request $req ): bool {
